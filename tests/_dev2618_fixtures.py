@@ -204,6 +204,49 @@ async def fanning_twin_engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]
         yield engine
 
 
+def subscription_datasets() -> list[SlayerDataset]:
+    """``statuses → subscriptions ← plans ← charges``; ``charges`` also relates to ``subscriptions`` and ``statuses``."""
+    month = ("customer", "month")
+    return [
+        dataset("subscriptions", [("customer", S), ("month", D)], keys=month),
+        dataset("statuses", [("customer", S), ("month", D), ("status", S)], keys=(*month, "status"),
+                rels=(rel("subscriptions", *month),)),
+        dataset("plans", [("customer", S), ("plan", S), ("month", D), ("product", S), ("value", F)],
+                keys=("customer", "plan", "month"), rels=(rel("subscriptions", *month),)),
+        dataset("charges", [("customer", S), ("plan", S), ("month", D), ("kind", S), ("status", S), ("amount", F)],
+                keys=("customer", "plan", "month", "kind"),
+                rels=(rel("subscriptions", *month), rel("plans", "customer", "plan", "month"),
+                      rel("statuses", *month, "status"))),
+    ]
+
+
+@contextlib.asynccontextmanager
+async def subscription_engine(backend: str, *, unreached: bool = True) -> AsyncGenerator[SlayerQueryEngine]:
+    """c1: one status row, plans core 60 and addon 40, each cancelled (−60, −40). ``unreached`` adds c2: a core plan 7
+    cancelled (−7) and no status row."""
+    m = "2026-03-01"
+    c2 = unreached
+    by = {d.name: d for d in subscription_datasets()}
+    tables = [
+        _table(by["subscriptions"], [("c1", m), *([("c2", m)] if c2 else [])]),
+        _table(by["statuses"], [("c1", m, "active")]),
+        _table(by["plans"], [("c1", "p1", m, "core", 60.0), ("c1", "p2", m, "addon", 40.0),
+                             *([("c2", "p3", m, "core", 7.0)] if c2 else [])]),
+        _table(by["charges"], [("c1", "p1", m, "cancel", "active", -60.0), ("c1", "p2", m, "cancel", "active", -40.0),
+                               *([("c2", "p3", m, "cancel", "active", -7.0)] if c2 else [])]),
+    ]
+    async with _engine(backend, list(by.values()), tables) as engine:
+        yield engine
+
+
+def plans_query(plans: str, **extra: Any) -> dict[str, Any]:
+    """Cancelled charges and plan value over the plans reached as ``plans``, a path from its first dataset."""
+    return {"population": plans.split(".")[0],
+            "metrics": [{"metric": f"sum({plans}.charges.amount) FILTER (WHERE {plans}.charges.kind = 'cancel')",
+                         "alias": "cancelled"},
+                        {"metric": f"sum({plans}.value)", "alias": "value"}], **extra}
+
+
 def _dotted(text: str) -> str:
     """``text`` with every arrow between dataset names written as a dot."""
     return re.sub(r"\s*[←→]\s*", ".", text)

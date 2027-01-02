@@ -235,7 +235,8 @@ A column is named after the metric as written, never after the population: `orde
 
 When the [population joins datasets](queries.md#population), a path can continue past an alias: `o.customers.name`,
 `count(o.customers.*)`. It follows the relationships of the alias's dataset in both directions, so over
-`stores s` joined to `orders o`, `count(s.orders.*)` follows the orders' relationship to stores backwards.
+`stores s` joined to `orders o`, `count(s.orders.*)` follows the orders' relationship to stores backwards. The path
+may reach or cross a [query-backed dataset](datasets.md#query-backed-datasets), as it may from any population.
 
 A metric past an alias counts the rows that alias's rows reach, each once. Here the join keeps the Brooklyn store's
 orders, so the query counts the customers who ordered there.
