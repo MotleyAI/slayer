@@ -129,7 +129,7 @@ of that alias's rows once per cell (Axiom 16).
 - **THEN** it returns `(a, 1, 1)`, `(b, 3, 2)` and `(NULL, 2, 2)`
 
 #### Scenario: A relationship path into a query-backed dataset
-- **WHEN** over the data of `References into a joined relation` › Scenario: A path from an alias into a query-backed dataset, queries whose population adds the join `{"type": "cross", "unnest": "o.tier_at_sale", "alias": "t"}`, then `{"type": "cross", "unnest": "c.orders.tier_at_sale", "alias": "t"}`, then `{"type": "left", "unnest": "o.tier_at_sale", "alias": "t", "on": "true"}`, each select `sum(o.amount)` by `t.tier`
+- **WHEN** over the data of `References into a joined relation` › Scenario: A path from an alias into a query-backed dataset, `orders` also declaring `customer` to `customers` on `customer_id = id`, queries whose population adds the join `{"type": "cross", "unnest": "o.tier_at_sale", "alias": "t"}`, then `{"type": "cross", "unnest": "c.orders.tier_at_sale", "alias": "t"}`, then `{"type": "left", "unnest": "o.tier_at_sale", "alias": "t", "on": "true"}`, each select `sum(o.amount)` by `t.tier`
 - **THEN** the first two return `(bronze, 90)`, `(gold, 600)`, `(silver, 600)` and the third those and `(NULL, 60)`
 
 #### Scenario: An interval relationship path into a query-backed dataset
