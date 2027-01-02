@@ -45,6 +45,8 @@ RESULT_NAME = {"population": "orders", "dimensions": ["orders.status"], "metrics
 HIDDEN_DATASET = {"population": {"dataset": "orders", "alias": "o", "joins": [
     {"type": "inner", "dataset": "customers", "alias": "c", "on": "c.id = o.customer_id"}]},
     "dimensions": ["customers.name"]}
+HIDDEN_FILL = {"population": HIDDEN_DATASET["population"], "dimensions": ["fill(o.customer_id, customers.id)"],
+               "metrics": ["count(*)"]}
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", name="scott")
@@ -162,6 +164,12 @@ async def test_a_dataset_an_alias_hides_prints_as_its_alias_qualified_path(captu
 
 
 @MODULE_LOOP
+async def test_fill_values_headed_by_a_dataset_an_alias_hides_print_as_their_path(capture: SlayerQueryEngine) -> None:
+    assert holds(await printed_on(capture, HIDDEN_FILL), "GROUP BY o.customer_id WITH FILL FROM o.customers.id")
+    assert await round_trip_problem_on(capture, HIDDEN_FILL) is None
+
+
+@MODULE_LOOP
 async def test_a_dataset_an_alias_hides_prints_as_written_with_no_catalog(capture: SlayerQueryEngine) -> None:
     text = printed(HIDDEN_DATASET)
     assert holds(text, "SELECT DISTINCT customers.name FROM orders AS o")
@@ -191,6 +199,9 @@ WRITTEN_OUT: dict[str, tuple[Any, str | None]] = {
     "an alias read in a filled time dimension": ({"population": SHOP_JOIN, "dimensions": [
         {"field": "o.created_at", "alias": "status"}], "time_dimensions": [
         {"field": "fill(status)", "granularity": "month"}], "metrics": [AMOUNT]}, "date_trunc('month', status)"),
+    "an alias read as a fill's values": ({"population": SHOP_JOIN, "dimensions": [
+        {"field": "o.customer_id", "alias": "status"}, "fill(c.id, status)"], "metrics": [AMOUNT]},
+        "WITH FILL FROM status"),
     "an alias read in a transform argument": (
         {"population": SHOP_JOIN, "time_dimensions": [{"field": "o.created_at", "granularity": "month"}],
          "metrics": [AMOUNT, {"metric": "cumsum(amount)", "alias": "run"}]}, "cumsum(amount)"),

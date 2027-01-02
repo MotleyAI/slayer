@@ -15,7 +15,8 @@ from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
     GroupingElement, JoinedTable, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, canonical_metric_text,
-    Cast, Literal, ScalarCall, call_spans, parse_expr, reference_spans, render_statement, statement_expression,
+    Cast, Literal, ScalarCall, call_spans, parse_expr, query_words_quoted, reference_spans, render_statement,
+    sql_name_text, statement_expression,
     statement_parameters, walk_parsed, text_variable_names, value_text,
 )
 from slayer.lang.bind import partitioned
@@ -82,6 +83,8 @@ class _Relation(BaseModel):
     model_metrics: List[str] = []
     scoped: Dict[str, str] = {}
     hidden: Dict[str, str] = {}
+    #: Each folded column name with its declared spelling.
+    spellings: Dict[str, str] = {}
 
 
 class _Reading(BaseModel):
@@ -99,10 +102,15 @@ class _Reading(BaseModel):
     #: entry's expression: ``<population>.<name>`` reads that entry.
     population: Optional[str] = None
     results: Dict[str, str] = {}
+    #: Each folded name a bare name may read, with its declared spelling: how a quoted one is written.
+    spellings: Dict[str, str] = {}
 
     def written_out(self, text: str, *, own: Optional[str] = None, entry: bool = False) -> str:
-        """``text``, of an entry when ``entry``, with each such name written out; ``own`` is the entry's own name,
-        which it never reads."""
+        """``text``, of an entry when ``entry``, with each such name written out and each name a statement reads as a
+        query quoted; ``own`` is the entry's own name, which it never reads."""
+        return query_words_quoted(self._named(text, own=own, entry=entry), spellings=self.spellings)
+
+    def _named(self, text: str, *, own: Optional[str], entry: bool) -> str:
         if not self.names and not self.hidden and not self.results:
             return text
         try:
@@ -165,9 +173,10 @@ async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalo
     declared = [(n, t) for n, t, _ in typed]
     # An unaliased entry's derived name: no SQL name reads it.
     derived = [(n, t) for n, t, aliased in typed if not aliased and n.casefold() not in columns]
+    spellings = {**{n.casefold(): n for n, _ in reversed(declared)}, **relation.spellings}
     if not columns and not hidden and not derived:
-        return _Reading()
-    qualified = {c: f"{population}.{c}" for c in columns} if isinstance(population, str) else {}
+        return _Reading(spellings=spellings)
+    qualified = {c: f"{sql_name_text(population)}.{c}" for c in columns} if isinstance(population, str) else {}
     names: Dict[str, str] = {}
     captured = [(n, t) for n, t in [*declared, *relation.scoped.items()] if n.casefold() in columns]
     for name, text in [*captured, *derived]:
@@ -179,10 +188,12 @@ async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalo
     results = {n.casefold(): t for n, t in reversed(declared) if named is not None and n.casefold() not in columns
                and not _reads_name(t, parts=(named, n))}
     for _ in range(len(names) + len(results)):  # a declaration reading another is written out through it
-        reading = _Reading(names=names, hidden=hidden, own=own, population=named, results=results)
+        reading = _Reading(names=names, hidden=hidden, own=own, population=named, results=results,
+                           spellings=spellings)
         names = {n: reading.written_out(t, own=n, entry=True) for n, t in names.items()}
         results = {n: reading.written_out(t, own=n, entry=True) for n, t in results.items()}
-    return _Reading(names=names, hidden=hidden, columns=qualified, own=own, population=named, results=results)
+    return _Reading(names=names, hidden=hidden, columns=qualified, own=own, population=named, results=results,
+                    spellings=spellings)
 
 
 def _reads_name(text: str, *, parts: Tuple[str, str]) -> bool:
@@ -253,13 +264,13 @@ async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: Catal
         if stage is not None:
             earlier = stages[:stages.index(stage)]
             names = list(await catalog.stage_columns(stage, stages=earlier))
-            return _Relation(columns={c.casefold() for c in names}, fields=names)
+            return _Relation(columns={c.casefold() for c in names}, fields=names, spellings=_spellings_of(names))
         dataset = await _dataset(population, catalog=catalog)
         if dataset is None:
             return _Relation()
         return _Relation(columns=_columns(dataset), fields=list(dataset.fields),
                          measures=[m.name for m in dataset.measures], model_metrics=list(dataset.model_metrics),
-                         scoped=dict(dataset.model_metric_expressions))
+                         scoped=dict(dataset.model_metric_expressions), spellings=_read_spellings(dataset))
     return await _joined_from(population, stages=stages, catalog=catalog)
 
 
@@ -269,17 +280,21 @@ async def _joined_from(population: Dict[str, Any], *, stages: List[Dict[str, Any
     operands: List[Tuple[str, str]] = []
     _operands(population, out=operands)
     columns: Set[str] = set()
+    spellings: Dict[str, str] = {}
     read: Dict[str, CatalogDataset] = {}
     for name, alias in operands:
         stage = _stage(name, stages=stages)
         if stage is not None:
-            columns |= {c.casefold() for c in await catalog.stage_columns(stage, stages=stages[:stages.index(stage)])}
+            names = list(await catalog.stage_columns(stage, stages=stages[:stages.index(stage)]))
+            columns |= {c.casefold() for c in names}
+            spellings = {**_spellings_of(names), **spellings}
             continue
         dataset = await _dataset(name, catalog=catalog)
         if dataset is not None:
             columns |= _columns(dataset)
+            spellings = {**_read_spellings(dataset), **spellings}
             read[alias] = dataset
-    return _Relation(columns=columns, hidden=_hidden(operands, read=read, stages=stages))
+    return _Relation(columns=columns, hidden=_hidden(operands, read=read, stages=stages), spellings=spellings)
 
 
 def _hidden(operands: List[Tuple[str, str]], *, read: Dict[str, CatalogDataset], stages: List[Dict[str, Any]]
@@ -312,7 +327,22 @@ def _stage(name: str, *, stages: List[Dict[str, Any]]) -> Optional[Dict[str, Any
 
 
 def _columns(dataset: CatalogDataset) -> Set[str]:
-    return {*(f.casefold() for f in dataset.fields), *(m.name.casefold() for m in dataset.measures)}
+    return set(_dataset_spellings(dataset))
+
+
+def _dataset_spellings(dataset: CatalogDataset) -> Dict[str, str]:
+    """Each folded field and measure name of ``dataset``, with its declared spelling."""
+    return _spellings_of([*dataset.fields, *(m.name for m in dataset.measures)])
+
+
+def _read_spellings(dataset: CatalogDataset) -> Dict[str, str]:
+    """``_dataset_spellings`` with the model-scoped metrics ``dataset`` reads, its own names first."""
+    return {**_spellings_of(dataset.model_metrics), **_dataset_spellings(dataset)}
+
+
+def _spellings_of(names: Sequence[str]) -> Dict[str, str]:
+    """Each folded name of ``names``, with its first spelling."""
+    return {n.casefold(): n for n in reversed(names)}
 
 
 async def _dataset(name: str, *, catalog: CatalogResolver) -> Optional[CatalogDataset]:
@@ -415,13 +445,6 @@ def _unfilled(entry: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Tuple[Opt
     return {**entry, "field": parts[0]}, (parts[1],)
 
 
-def _fill_field(values: str) -> SqlExpr:
-    """``FROM V``'s field."""
-    if not isinstance(_parsed(values), (Ref, DottedRef)):
-        raise UnsupportedSlayerSqlError(construct=values, reason="printing a fill whose values are no field")
-    return _expr(values)
-
-
 class _Printed:
     """One query's select items, clauses and settings, read off its JSON dump."""
 
@@ -441,6 +464,7 @@ class _Printed:
 
     def texts(self) -> List[str]:
         return [*(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
+                *(f[0] for f in self.fills if f is not None and f[0] is not None),
                 *(m["metric"] for m in self.metrics), *self.filters, *(o["field"] for o in self.order)]
 
     def items(self) -> List[SelectItem]:
@@ -489,8 +513,9 @@ class _Printed:
                      *(self.truncated(t) for t in self.time_dimensions)]
             return GroupBy(elements=tuple(
                 GroupingElement(kind="key", expr=_expr(str(i)))
-                if fill is None else GroupingElement(kind="key", expr=_expr(text), fill=True,
-                                                     fill_field=None if fill[0] is None else _fill_field(fill[0]))
+                if fill is None else GroupingElement(
+                    kind="key", expr=_expr(text), fill=True,
+                    fill_field=None if fill[0] is None else _expr(self.reading.written_out(fill[0].strip(), entry=True)))
                 for i, (text, fill) in enumerate(zip(texts, self.fills), start=1)))
         if not self.metrics:
             return None
@@ -520,7 +545,7 @@ class _Printed:
             if folded in self.reading.columns and not self.reading.reads_own(tree, entry=False) \
                     and any(n.casefold() == folded for n in self.reading.names):
                 return self.reading.written_out(field)  # a declared name, read before the population's measure
-            return self.reading.columns.get(folded, field)
+            return query_words_quoted(self.reading.columns.get(folded, field), spellings=self.reading.spellings)
         return self.reading.written_out(field)
 
     def field_or_position(self, tree: Ref) -> Optional[str]:

@@ -5814,14 +5814,22 @@ class _StatementParser:
         self.pos += 2
         if not self.take("from"):
             return key.model_copy(update={"fill": True})
-        if self.at_sym("("):
+        if self.query_word():
+            raise self.fail(_GROUP_FILL_FORM)
+        if self.fill_query_follows():
             return key.model_copy(update={"fill": True, "fill_from": self.parenthesised_query()})
-        if self.at(*_QUERY_START):
-            raise self.fail(_GROUP_FILL_FORM)
-        field = self.expression("a fill field")
-        if not isinstance(field.tree, (Ref, DottedRef)):
-            raise self.fail(_GROUP_FILL_FORM)
-        return key.model_copy(update={"fill": True, "fill_field": field})
+        return key.model_copy(update={"fill": True, "fill_field": self.expression("a fill field")})
+
+    def fill_query_follows(self) -> bool:
+        """Whether the parentheses here open a fill query: the first word past them is ``SELECT`` or ``WITH``."""
+        ahead = 0
+        while self.at_sym("(", ahead=ahead):
+            ahead += 1
+        return ahead > 0 and self.query_word(ahead=ahead)
+
+    def query_word(self, *, ahead: int = 0) -> bool:
+        """Whether the token ``ahead`` is ``SELECT`` or ``WITH`` heading no dotted name."""
+        return self.at(*_QUERY_START, ahead=ahead) and not self.at_sym(".", ahead=ahead + 1)
 
     def grouping_list(self) -> Tuple[GroupingElement, ...]:
         self.expect_sym("(")
@@ -6259,6 +6267,21 @@ def sql_name_text(name: str, *, quoted: bool = False) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def query_words_quoted(text: str, *, spellings: Optional[Mapping[str, str]] = None) -> str:
+    """``text`` with each bare name spelled ``SELECT`` or ``WITH``, which a statement would read as a query,
+    double-quoted in its declared spelling from ``spellings`` (folded name → spelling), else as written."""
+    try:
+        tree, spans = reference_spans(text)
+    except ValueError:
+        return text
+    edits = [(spans[id(n)], n.name) for n in walk_parsed(tree)
+             if isinstance(n, Ref) and not n.quoted and id(n) in spans and n.name.lower() in _QUERY_START]
+    for (start, end), name in sorted(edits, reverse=True):
+        spelled = (spellings or {}).get(name.casefold(), name)
+        text = f"{text[:start]}{sql_name_text(spelled, quoted=True)}{text[end:]}"
+    return text
+
+
 def _name(name: SqlName) -> str:
     return sql_name_text(name.name, quoted=name.quoted)
 
@@ -6436,7 +6459,7 @@ def _fill_text(element: GroupingElement) -> str:
     if not element.fill:
         return ""
     if element.fill_field is not None:
-        return f" WITH FILL FROM {element.fill_field.text}"
+        return f" WITH FILL FROM {_expression_text(element.fill_field)}"
     if element.fill_from is None:
         return " WITH FILL"
     return f" WITH FILL FROM ({render_statement(element.fill_from)})"

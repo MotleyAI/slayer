@@ -87,8 +87,8 @@ GOLDENS: dict[str, tuple[Any, str]] = {
                       "datatype": "Integer", "meta": {"unit": "people", "tags": ["a", "b"]}}]},
         "SELECT emp.job WITH (label = 'Job'), AGG(count(emp.*)) AS n WITH (label = 'N', description = 'Staff', "
         "type = 'Integer', meta = (tags = ['a', 'b'], unit = 'people')) FROM emp GROUP BY 1"),
-    "a bare with is parenthesised": ({"population": "t", "dimensions": [{"field": "t.a + with", "alias": "x"}]},
-                                     "SELECT DISTINCT (t.a + with) AS x FROM t"),
+    "a bare with is quoted": ({"population": "t", "dimensions": [{"field": "t.a + with", "alias": "x"}]},
+                              'SELECT DISTINCT t.a + "with" AS x FROM t'),
     "an order field naming no expression": (
         {"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["count(emp.*)"],
          "order": [{"field": "emp.sal_sum", "direction": "desc"}]},

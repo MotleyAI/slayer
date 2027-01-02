@@ -1,5 +1,5 @@
 """Spec: lang/printer › the canonical form, printed with no catalog: ``AGG`` around each outermost aggregation, a
-one-reference metric bare, placeholders in strings as parameters, and no deprecated setting."""
+one-reference metric bare, placeholders in strings as parameters, every fill, and no deprecated setting."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import re
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
-from slayer.core.errors import UnsupportedSlayerSqlError
+from slayer.core.query import SlayerQuery
 from slayer.core.syntax import SqlQuery, parse_statement
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._slayer_sql_fixtures import seal_database
@@ -127,9 +128,20 @@ def test_a_placeholder_in_a_string_prints_as_a_parameter(name: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Refusals
+# A fill whose values are no field
 # --------------------------------------------------------------------------- #
-def test_a_fill_of_written_values_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+#: Fill values → what the statement groups by.
+UNFIELDED_FILLS = {
+    "[10, 20]": "GROUP BY emp.deptno WITH FILL FROM ([10, 20])",
+    "dept.deptno + 1": "GROUP BY emp.deptno WITH FILL FROM dept.deptno + 1",
+    "order": "GROUP BY emp.deptno WITH FILL FROM (order)",
+    "select.x": "GROUP BY emp.deptno WITH FILL FROM select.x",
+}
+
+
+@pytest.mark.parametrize("values", sorted(UNFIELDED_FILLS))
+def test_a_fill_of_written_values_is_refused(monkeypatch: pytest.MonkeyPatch, values: str) -> None:
+    """It prints, reading nothing, a statement that parses (refused when converted: test_slayer_sql_group_fill)."""
     seal_database(monkeypatch)
 
     def _read(*_args: Any, **_kwargs: Any) -> Any:
@@ -137,8 +149,42 @@ def test_a_fill_of_written_values_is_refused(monkeypatch: pytest.MonkeyPatch) ->
 
     for method in ("get_dataset", "list_datasets", "list_datasources", "list_semantic_models"):
         monkeypatch.setattr(YAMLStorage, method, _read)
-    with pytest.raises(UnsupportedSlayerSqlError, match=re.escape("[10, 20]")):
-        printed({"population": "emp", "dimensions": ["fill(emp.deptno, [10, 20])"], "metrics": ["count(*)"]})
+    text = printed({"population": "emp", "dimensions": [f"fill(emp.deptno, {values})"], "metrics": ["count(*)"]})
+    assert holds(text, UNFIELDED_FILLS[values]), text
+    assert isinstance(parse_statement(text), SqlQuery)
+
+
+#: A bare name a statement would read as a query, per position → (query fields, what the statement holds).
+QUERY_WORD_NAMES: dict[str, tuple[dict[str, Any], str]] = {
+    "a dimension": ({"dimensions": ["select"]}, 'SELECT "select"'),
+    "an operand": ({"dimensions": ["SELECT + 1"]}, 'SELECT "SELECT" + 1'),
+    "a fill's values": ({"dimensions": ["fill(emp.deptno, with)"]}, 'WITH FILL FROM "with"'),
+    "a filter": ({"dimensions": ["emp.deptno"], "filters": ["select = 1"]}, 'WHERE "select" = 1'),
+    "an order key": ({"dimensions": ["emp.deptno"], "order": [{"field": "with", "direction": "desc"}]},
+                     'ORDER BY "with" DESC'),
+    "a metric argument": ({"metrics": ["sum(select)"]}, 'sum("select")'),
+}
+
+
+@pytest.mark.parametrize("name", sorted(QUERY_WORD_NAMES))
+def test_a_name_spelled_like_a_query_start_prints_quoted(name: str) -> None:
+    fields, held = QUERY_WORD_NAMES[name]
+    text = printed({"population": "emp", "metrics": ["count(*)"], **fields})
+    assert holds(text, held), text
+    assert isinstance(parse_statement(text), SqlQuery)
+
+
+def test_a_fills_values_print_without_their_comments() -> None:
+    text = printed({"population": "emp", "dimensions": ["fill(emp.deptno, dept.deptno /* c */)"],
+                    "metrics": ["count(*)"]})
+    assert holds(text, "GROUP BY emp.deptno WITH FILL FROM dept.deptno"), text
+    assert "/*" not in text
+
+
+def test_a_fill_whose_values_open_a_query_never_reaches_the_printer() -> None:
+    with pytest.raises(ValidationError):
+        SlayerQuery.model_validate({"population": "emp", "dimensions": ["fill(emp.deptno, (SELECT 1))"],
+                                    "metrics": ["count(*)"]})
 
 
 # --------------------------------------------------------------------------- #

@@ -32,7 +32,7 @@ from slayer.core.syntax import (
     wildcard_ref, column_ref, name_segments,
     unit_problem, written_conjuncts,
 )
-from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, names_ref, partitioned, settle, text_of
+from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, fill_field, names_ref, partitioned, settle, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogRelationship, CatalogResolver
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
@@ -1292,11 +1292,13 @@ class _SelectLowering:
         """This query's relation, as the enclosing scope of a subquery it holds."""
         return OuterScope(source=self.source, parent=self.outer)
 
-    def binder(self, clause: str, *, conjunct: Any = None, own: Optional[str] = None) -> Binder:
+    def binder(self, clause: str, *, conjunct: Any = None, own: Optional[str] = None, grouping: bool = False
+               ) -> Binder:
         binder = Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                         subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases, own=own,
                         fills=self.fill_values, strings=self.owner.string_literal,
                         strict=self.owner.strict, calls=self.owner.check_call, element=self.owner.element)
+        binder.grouping = grouping
         binder.declares = self.owner.declares
         binder.units = self.owner.refuse_unit
         binder.unit_values = self.refuse_unit_value
@@ -1335,24 +1337,25 @@ class _SelectLowering:
         return column_ref(stage, name=keys[0])
 
     async def bind(self, expr: SqlExpr, clause: str, *, own: Optional[str] = None,
-                   defer: bool = False) -> Tuple[Any, Use]:
-        tree, use = await self.bind_tree(expr.tree, expr, clause, own=own, defer=defer)
+                   defer: bool = False, grouping: bool = False) -> Tuple[Any, Use]:
+        tree, use = await self.bind_tree(expr.tree, expr, clause, own=own, defer=defer, grouping=grouping)
         self.owner.layer1(expr, clause)
         if use.outer:
             refuse_correlation(expr.text, f"a correlation in {clause}")
         return tree, use
 
     async def bind_tree(self, tree: Any, expr: SqlExpr, clause: str, *, conjunct: Any = None,
-                        own: Optional[str] = None, defer: bool = False) -> Tuple[Any, Use]:
-        """``tree``, a part of ``expr``, bound in ``clause``; with ``defer`` the names the engine is asked about stay
-        asked (``Use.asked``), for the select list to settle together."""
+                        own: Optional[str] = None, defer: bool = False, grouping: bool = False
+                        ) -> Tuple[Any, Use]:
+        """``tree``, a part of ``expr``, bound in ``clause``, as a grouping key with ``grouping``; with ``defer`` the
+        names the engine is asked about stay asked (``Use.asked``), for the select list to settle together."""
         use = Use()
         previous, self.expr = self.expr, expr
         try:
-            binder = self.binder(clause, conjunct=conjunct, own=own)
+            binder = self.binder(clause, conjunct=conjunct, own=own, grouping=grouping)
             bound = await binder.bind(tree, use)
             if use.asked and not defer:
-                settle(use, await self.answers(use.asked, binder=binder), clause=clause)
+                settle(use, await self.answers(use.asked, binder=binder), clause=clause, grouping=grouping)
             return bound, use
         finally:
             self.expr = previous
@@ -1904,11 +1907,8 @@ class _SelectLowering:
         assert element.expr is not None
         if element.fill_field is not None:
             bound, use = await self.bind(element.fill_field, _GROUP_BY)
-            if use.aggregate or use.outer or not isinstance(bound, (Ref, DottedRef)):
-                raise MeasureTypeError(construct=f"{element.expr.text} {WITH_FILL} FROM {element.fill_field.text}",
-                                       clause=_GROUP_BY, reason="a fill field is a column the statement reads",
-                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
-            return bound
+            return fill_field(values=bound, use=use, key=element.expr.text, written=element.fill_field.text,
+                              clause=_GROUP_BY)
         if element.fill_from is None:
             return None
         return await self.fill_stage(element.fill_from, construct=f"{element.expr.text} {WITH_FILL} FROM (…)")
@@ -1933,7 +1933,7 @@ class _SelectLowering:
                 if alias is not None and alias.kind == "value":
                     self.named_keys.add(id(alias))
                     return alias.tree
-        bound, use = await self.bind(expr, _GROUP_BY)
+        bound, use = await self.bind(expr, _GROUP_BY, grouping=True)
         if use.aggregate:
             raise MeasureTypeError(construct=expr.text, clause=_GROUP_BY, reason="an aggregate is no grouping key",
                                    hint="Group by fields; aggregate in the select list")

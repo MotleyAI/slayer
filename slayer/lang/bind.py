@@ -29,7 +29,6 @@ from slayer.lang.scope import (
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
 Reading = Callable[[str, str, str, Optional[str]], None]
-_GROUP_BY = "GROUP BY"
 _WHERE = "WHERE"
 _HAVING = "HAVING"
 _NESTED = "an aggregate over aggregates is read only under the slayer conformance"
@@ -171,6 +170,16 @@ def _aggregate_parts(node: Any) -> Tuple[bool, bool]:
     return calls, loose
 
 
+def fill_field(*, values: Any, use: Use, key: str, written: str, clause: str) -> Any:
+    """``values``, bound from ``written`` as key ``key``'s ``WITH FILL FROM``, refused unless a column the statement
+    reads."""
+    if use.aggregate or use.outer or not isinstance(values, (Ref, DottedRef)):
+        raise MeasureTypeError(construct=f"{key} {WITH_FILL} FROM {written}", clause=clause,
+                               reason="a fill field is a column the statement reads",
+                               hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
+    return values
+
+
 def partitioned(node: AggCall) -> bool:
     """Whether ``node`` aggregates per partition (``partition_by=``): a per-row value."""
     named = [*(name for name, _ in node.kwargs), *(a.name for a in node.args if isinstance(a, NamedArg))]
@@ -192,6 +201,8 @@ class Binder:
                  strict: bool = False, calls: Optional[CallHook] = None, element: str = "e") -> None:
         self.source = source
         self.own = own
+        #: Binding a grouping key, which no measure is; set by the lowering.
+        self.grouping = False
         #: Whether a dataset declares an aggregation of a name; set by the lowering.
         self.declares: Optional[DeclaresHook] = None
         #: Refuses a ``date_trunc`` unit naming no granularity, when set.
@@ -377,11 +388,8 @@ class Binder:
         if key.values is not None and not isinstance(key.values, SUBQUERY_NODES):
             field_use = Use()
             values = await self._node(key.values, use=field_use, enclosing=None, window=False)
-            if field_use.aggregate or field_use.outer or not isinstance(values, (Ref, DottedRef)):
-                raise MeasureTypeError(construct=f"{written} {WITH_FILL} FROM {text_of(key.values)}", clause=self.clause,
-                                       reason="a fill field is a column the statement reads",
-                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
-            return FillKey(key=bound, values=values)
+            return FillKey(key=bound, values=fill_field(values=values, use=field_use, key=written,
+                                                        written=text_of(key.values), clause=self.clause))
         if key.values is not None:
             if self.fills is None:
                 raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")
@@ -674,7 +682,7 @@ class Binder:
 
     def _bare_measure(self, definition: Any, *, written: str, use: Use, enclosing: Optional[str], window: bool,
                       measure: Optional[Measure] = None) -> Any:
-        if self.clause == _GROUP_BY:
+        if self.grouping:
             raise _measure_key(written, clause=self.clause)
         if enclosing is not None and not window:
             self.reading(self.aggregate or f"{enclosing}({written})", self.clause,
@@ -849,16 +857,16 @@ def _measure_key(written: str, *, clause: str) -> MeasureTypeError:
                             hint="Group by fields; evaluate the measure with AGG in the select list")
 
 
-def settle(use: Use, answers: Sequence[bool], *, clause: str) -> None:
+def settle(use: Use, answers: Sequence[bool], *, clause: str, grouping: bool = False) -> None:
     """``use`` with each name or call the engine was asked about read as it answered: aggregate-valued, or a row
-    value."""
+    value; with ``grouping`` (a grouping key) an aggregate-valued one is refused."""
     for asked, aggregate in zip(use.asked, answers):
         if not asked.outside:
             continue
         if not aggregate:
             use.fields += asked.fields if not asked.reference else [(asked.written, asked.node)]
             continue
-        if clause == _GROUP_BY:
+        if grouping:
             raise _measure_key(asked.written, clause=clause)
         if not asked.window:
             use.aggregate = True
