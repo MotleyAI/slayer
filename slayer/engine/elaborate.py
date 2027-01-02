@@ -118,6 +118,11 @@ def bind_inferred_stage(
     return prebound, windowed, resolve_homes(windowed, bundle=bundle, scope=scope)
 
 
+def bind_stage(*, query: SlayerQuery, bundle: ResolvedSourceBundle) -> PreboundQuery:
+    """``query`` bound against its stage's ``bundle``, unchecked."""
+    return bind_query_inputs(query=query, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
+
+
 def check_inferred_stage(prebound: PreboundQuery, *, bundle: ResolvedSourceBundle) -> None:
     """The binder's checks of an inferred stage bound by ``bind_inferred_stage``, at the bundle it is emitted from."""
     check_bound_inputs(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))

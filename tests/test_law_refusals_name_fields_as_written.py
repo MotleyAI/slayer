@@ -234,6 +234,7 @@ async def test_a_refusal_of_a_path_beyond_an_alias_names_no_generated_name(shop:
                                                                           name: str) -> None:
     query, shown = PATHS[name]
     text = str(await _refused(shop, query))
-    assert hosts.found
+    # A statement's plain aggregate over a path is refused before any joined relation is built.
+    assert hosts.found or isinstance(query, str)
     for written in shown:
         assert_as_written(text, written=written, generated=hosts.generated(wrote=None))

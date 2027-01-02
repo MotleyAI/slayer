@@ -168,6 +168,7 @@ def _reach(
         root_dataset=", ".join(aliases) or reader.spelling,
         reason=f"{anchor.spelling!r} is reached by more than one path from {where}; {remedy}",
         suggested_path=spellings[0] if spellings else None,
+        blocked=not spellings,
     )
 
 

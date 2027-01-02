@@ -41,7 +41,7 @@ from slayer.core.scope import (
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.compile import stages as compile_stages
 from slayer.engine.definitions import Reading, resolved_dataset
-from slayer.engine.elaborate import bind_inferred_stage, check_inferred_stage, elaborate_query
+from slayer.engine.elaborate import bind_inferred_stage, bind_stage, check_inferred_stage, elaborate_query
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
 from slayer.engine.field_dependency import row_read_closure
 from slayer.engine.key_metadata import bundle_dialect
@@ -86,6 +86,7 @@ from slayer.engine.compile.regroup import AttachTable
 __all__ = [
     "plan_query",
     "plan_stages",
+    "bind_root",
 ]
 
 
@@ -331,17 +332,19 @@ class _StagePlanner:
         self, query: SlayerQuery, *, chain: Tuple[str, ...], stage_dataset: Optional[SlayerDataset],
         single: bool = False, owner: Optional[str] = None, row_supply: Optional[RowSupply] = None,
         anchor: Optional[StageAnchor] = None, variables: Optional[Dict[str, Any]] = None,
+        bind_only: bool = False,
     ) -> None:
         """Plan ``query`` after every query-backed dataset it names or reads is spliced; an inferred stage's
         ``row_supply`` rides its bundle, and with its ``anchor`` its rows are planned from its metrics. With
         ``variables`` (a stage's own layers), every dataset the stage reads is bound under them. The stage plans in its
-        effective zone."""
+        effective zone. With ``bind_only`` it is bound and not planned: ``_Bound`` carries its bound inputs out."""
         statement = self.bundle
         zoned = zoned_bundle(statement, zone=query.time_zone or self.time_zone)
         self.bundle = zoned if variables is None else bind_read_datasets(zoned, layers=variables)
         try:
             rows = _Rows(supply=row_supply, anchor=anchor)
-            self._plan_stage(query, chain=chain, stage_dataset=stage_dataset, single=single, owner=owner, rows=rows)
+            self._plan_stage(query, chain=chain, stage_dataset=stage_dataset, single=single, owner=owner, rows=rows,
+                             bind_only=bind_only)
             index = len(self.state.planned) - 1
             if query.name and not single and query.distinct_dimension_values is False:
                 self._carry(query, chain=chain, stage_dataset=stage_dataset, owner=owner, rows=rows)
@@ -533,7 +536,7 @@ class _StagePlanner:
 
     def _plan_stage(
         self, query: SlayerQuery, *, chain: Tuple[str, ...], stage_dataset: Optional[SlayerDataset],
-        single: bool, owner: Optional[str], rows: "_Rows",
+        single: bool, owner: Optional[str], rows: "_Rows", bind_only: bool = False,
     ) -> None:
         for name in self._explicit_demands(query, chain=chain):
             self.ensure(name, chain=chain, explicit=True)
@@ -545,6 +548,7 @@ class _StagePlanner:
             with collect_metric_reads() as metrics:
                 planned, failure, seen, stamped, hosted, joined = self._attempt(
                     query, stage_dataset=stage_dataset, single=single and not self.state.schemas, rows=rows,
+                    bind_only=bind_only,
                 )
             built, self.bundle = self.bundle, base
             seen = self._row_closed(seen, stamped=stamped)
@@ -566,6 +570,7 @@ class _StagePlanner:
 
     def _attempt(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool, rows: "_Rows",
+        bind_only: bool = False,
     ) -> "Tuple[Optional[PlannedQuery], Optional[Exception], Dict[str, bool], ResolvedSourceBundle, SlayerQuery, Optional[JoinedPopulation]]":
         """One planning attempt over the placeholders: its result or failure, what it traversed, the stage as
         hosted, and its joined relation's build (left in ``self.bundle``). An inferred stage whose metrics plan its
@@ -585,6 +590,10 @@ class _StagePlanner:
                     with unobserved():
                         universe = self._universe(query, stage_dataset=joined.dataset, single=single)
                 stamped = universe.model_copy(update={"row_supply": rows.supply, "stage_anchor": rows.anchor})
+                if bind_only:  # bound as planning binds it: an inferred stage defers what its host cannot route
+                    hosted = self._with_placeholders(stamped)
+                    raise _Bound(bind_stage(query=query, bundle=hosted) if rows.anchor is None
+                                 else bind_inferred_stage(query=query, bundle=hosted)[0])
                 if rows.anchor is None:
                     planned = self._plan_once(query, bundle=self._with_placeholders(stamped), single=single)
                 else:
@@ -1149,6 +1158,31 @@ def plan_stages(
     source + already-planned siblings' synthetic datasets, splicing every stored
     query-backed dataset a stage reads before it; each plan records its sibling reads
     and is stamped with its per-stage bundle. A named stage reads its datasets bound under its own layers."""
+    return _planned_stages(queries=queries, bundle=bundle)
+
+
+class _Bound(Exception):
+    """A stage bound and not planned: its bound inputs."""
+
+    def __init__(self, prebound: PreboundQuery) -> None:
+        super().__init__("bound, not planned")
+        self.prebound = prebound
+
+
+def bind_root(*, queries: "Sequence[SlayerQuery | SetQuery]", bundle: ResolvedSourceBundle) -> Optional[PreboundQuery]:
+    """The root of ``queries`` bound over its sibling stages as planned, unchecked and unplanned; ``None`` for a set
+    query."""
+    try:
+        _planned_stages(queries=queries, bundle=bundle, bind_root=True)
+    except _Bound as bound:
+        return bound.prebound
+    return None
+
+
+def _planned_stages(
+    *, queries: "Sequence[SlayerQuery | SetQuery]", bundle: ResolvedSourceBundle, bind_root: bool = False,
+) -> List[PlannedQuery]:
+    """``plan_stages``; with ``bind_root`` the root stage is bound and not planned (``_Bound``)."""
     ordered = topologically_order_stages(list(queries), displays=bundle.stage_displays)
     root = ordered[-1]
     planner = _StagePlanner(bundle=bundle, outer_variables=dict(root.variables or {}) if isinstance(root, SlayerQuery) else {},
@@ -1160,19 +1194,26 @@ def plan_stages(
         reads=lambda name: planner.sibling_reads(named_stages[name], siblings=set(named_stages)),
     )
     for q in itertools.chain((named_stages[name] for name in order), [root]):
-        if isinstance(q, SetQuery):
-            planner.plan_set(q, chain=bundle.splice_chain)
-            continue
-        named = q.name is not None and q is not ordered[-1]
-        planner.plan_stage(
-            q, chain=bundle.splice_chain, single=len(ordered) == 1,
-            stage_dataset=bundle.stage_source_datasets.get(q.name) if named and q.name else None,
-            row_supply=bundle.row_supplies.get(q.name or ROOT_STAGE),
-            anchor=bundle.stage_anchors.get(q.name or ROOT_STAGE),
-            variables=bundle.stage_variable_layers.get(q.name) if named and q.name else None,
-        )
+        _plan_entry(planner, q, bundle=bundle, single=len(ordered) == 1, root=q is root, bind_only=bind_root)
     table = planner.attaches.resolved()
     return [p.model_copy(update={"attached_types": table}) for p in planner.state.planned]
+
+
+def _plan_entry(planner: _StagePlanner, q: "SlayerQuery | SetQuery", *, bundle: ResolvedSourceBundle, single: bool,
+                root: bool, bind_only: bool) -> None:
+    """Plan one stage ``q`` of ``planner``'s query; the root is only bound under ``bind_only``."""
+    if isinstance(q, SetQuery):
+        planner.plan_set(q, chain=bundle.splice_chain)
+        return
+    named = q.name if not root else None
+    planner.plan_stage(
+        q, chain=bundle.splice_chain, single=single,
+        stage_dataset=bundle.stage_source_datasets.get(named) if named else None,
+        row_supply=bundle.row_supplies.get(q.name or ROOT_STAGE),
+        anchor=bundle.stage_anchors.get(q.name or ROOT_STAGE),
+        variables=bundle.stage_variable_layers.get(named) if named else None,
+        bind_only=bind_only and root,
+    )
 
 
 _NUMERIC_ORDER = (DataType.INTEGER, DataType.DECIMAL, DataType.FLOAT)

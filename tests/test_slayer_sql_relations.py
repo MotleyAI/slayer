@@ -505,8 +505,8 @@ async def test_an_alias_hides_the_relation_name_in_a_row_reference(scott: Slayer
 
 @MODULE_LOOP
 async def test_a_native_named_cte_column(scott: SlayerQueryEngine, backend: str) -> None:
-    response = await run(scott, "WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1 "
-                                "WITH (native_names = TRUE)) SELECT s.deptno, s.sal_sum FROM s ORDER BY 1")
+    response = await run(scott, "WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1) "
+                                "SELECT s.deptno, s.sal_sum FROM s ORDER BY 1")
     assert_rows(response, [(10, 8750), (20, 10875), (30, 9400)], backend=backend)
 
 

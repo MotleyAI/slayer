@@ -1188,6 +1188,15 @@ def _time_point_comparison(
     return None
 
 
+def _in_item(elt: Literal | TemporalLiteral | Placeholder, *, parsed: Cmp) -> LiteralKey:
+    """One item of the ``IN`` list of ``parsed``; an unsubstituted ``{name}`` is refused."""
+    if isinstance(elt, Placeholder):
+        raise UnresolvedPlaceholderError(name=elt.name, expression=canonical_metric_text(parsed))
+    if isinstance(elt, TemporalLiteral):
+        return LiteralKey(value=_temporal_literal_value(elt))
+    return LiteralKey(value=normalize_scalar(elt.value))
+
+
 def _bind_in(
     parsed: Cmp,
     *,
@@ -1219,11 +1228,7 @@ def _bind_in(
             f"{type(parsed.right).__name__}."
         )
     field = _bind(parsed.left, **ctx)
-    values = tuple(
-        LiteralKey(value=_temporal_literal_value(elt) if isinstance(elt, TemporalLiteral)
-                   else normalize_scalar(elt.value))
-        for elt in parsed.right.elements
-    )
+    values = tuple(_in_item(elt, parsed=parsed) for elt in parsed.right.elements)
     # SQL three-valued logic makes NULL in the list a silent trap:
     # ``col NOT IN (a, NULL)`` is NULL for every row (zero rows returned).
     if any(v.value is None for v in values):

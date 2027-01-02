@@ -1068,18 +1068,21 @@ def _validate_stage_order(pq: "PlannedQuery") -> None:
 
 class PlannedRowBranch(BaseModel):
     """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` branch on the
-    columns they share; ``extra`` names its agreement columns beyond the grain it supplies, projected away after."""
+    columns they share; ``members`` gives each column supplying a grain member that member's key in the consumer
+    stage, ``extra`` names its agreement columns beyond the grain it supplies, projected away after."""
 
     cells: PlannedQuery
+    members: Dict[str, ValueKey] = Field(default_factory=dict)
     restrict: List["PlannedRowBranch"] = Field(default_factory=list)
     extra: List[str] = Field(default_factory=list)
 
 
 class PlannedFill(BaseModel):
     """A filled grain member's fill set (semantics Axiom 15): ``cells`` projects its values, one column, crossed with
-    the other members' tuples in the member's column ``column``."""
+    the other members' tuples as the consumer stage's grain member ``member``; ``column`` is its column's name."""
 
     column: str
+    member: ValueKey
     cells: PlannedQuery
 
 

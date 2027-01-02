@@ -39,6 +39,11 @@ QUERY_NAMED_MODEL = document_text(name=QUERY_DS, datasets=[dataset(
     "orders", primary_key=["id"], fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")])])
 
 
+#: A model in datasource ``other`` declaring its own ``emp``, spelling ``DEPTNO``.
+OTHER_EMP = document_text(name="other", datasets=[dataset(
+    "emp", primary_key=["DEPTNO"], fields=[field("DEPTNO", datatype="Integer")])])
+
+
 def _schemata(port: int) -> set[str]:
     return {name for (name,) in pg_run(port, "SELECT schema_name FROM information_schema.schemata").rows}
 
@@ -139,6 +144,26 @@ async def query_named_model(backend: Backend, tmp_path: Path) -> AsyncGenerator[
         await engine.storage.save_datasource(DatasourceConfig.model_validate({**here.model_dump(), "name": "other"}))
         await engine.storage.save_semantic_model_text(data_source="other", name=QUERY_DS, text=QUERY_NAMED_MODEL)
         yield engine
+
+
+@pytest_asyncio.fixture
+async def other_emp(backend: Backend, tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    """Datasource ``query`` holds scott; datasource ``other`` holds its own ``emp``, spelling ``DEPTNO``."""
+    async with scott_engine(backend, tmp_path) as engine:
+        here = await engine.storage.get_datasource(QUERY_DS)
+        assert here is not None
+        await engine.storage.save_datasource(DatasourceConfig.model_validate({**here.model_dump(), "name": "other"}))
+        await engine.storage.save_semantic_model_text(data_source="other", name="other", text=OTHER_EMP)
+        yield engine
+
+
+async def test_a_stage_is_named_over_its_own_datasource(other_emp: SlayerQueryEngine) -> None:
+    """A same-named dataset another datasource's read cached first never names the stage's columns."""
+    catalog = StorageCatalog(other_emp.storage, engine=other_emp)
+    await catalog._source_datasets("other")
+    columns = await catalog.stage_columns({"population": "emp", "dimensions": ["emp.DeptNo"]}, stages=[],
+                                          data_source=QUERY_DS)
+    assert columns == ["deptno"]
 
 
 @pytest.mark.parametrize("data_source", [None, QUERY_DS], ids=["no data_source", "data_source query"])

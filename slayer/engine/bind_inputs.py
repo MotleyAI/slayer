@@ -99,7 +99,7 @@ from slayer.core.scope import (
     root_spelling,
     stale_spelling_position,
 )
-from slayer.engine.extensions import declared_names
+from slayer.engine.extensions import declared_names, written_twin
 from slayer.engine.population import dimension_routing
 from slayer.engine.population.anchors import (
     AnchoredSpelling, anchor_route, derived_template_parts, find_anchor, reference_spellings,
@@ -1833,10 +1833,8 @@ def _bound_time_dimension(
             reads=_reads_as_written(reads=reads, whole_key=btd.bound.value_key, parsed=parse_expr(td.field),
                                     replaced=td.replaced, scope=scope, bundle=bundle, names=names),
         )
-        field = td.field_ref
-        # A saved metric's formula is no route of the reference.
-        routed = None if _names_saved_metric(td.field, scope=scope, bundle=bundle) else btd.bound.routed_dotted
-        key = td.alias or _time_dimension_key(td, bound=btd.bound, scope=scope, bundle=bundle, aliases=aliases)
+        field, routed, key = _time_dimension_naming(td, bound=btd.bound, query=query, scope=scope, bundle=bundle,
+                                                    names=names, granularity=granularity, aliases=aliases)
         derived = None if field is not None or key is None or td.alias else _relative_name(key, scope=scope)
         name = td.alias or derived
         return _BoundTimeDimension(
@@ -1844,6 +1842,22 @@ def _bound_time_dimension(
             datatype=datatype, key=key, claim=_time_dimension_claim(
                 td, bound=btd.bound, name=name, key=key, derived=derived is not None, scope=scope, bundle=bundle),
         )
+
+
+def _time_dimension_naming(
+    td: TimeDimension, *, bound: BoundExpr, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames, granularity: Granularity, aliases: Mapping[str, ParsedExpr],
+) -> Tuple[Optional[FieldRef], Optional[str], Optional[str]]:
+    """A time dimension's reference, route and key; one reading a name another entry declares as that entry's
+    definition written in its place."""
+    twin = written_twin(td, dimensions=query.dimensions or [], time_dimensions=query.time_dimensions or [])
+    named = twin or td
+    named_bound = bound if twin is None else bind_time_dimension(
+        td=twin, scope=scope, bundle=bundle, granularity=granularity, names=names).bound
+    # A saved metric's formula is no route of the reference.
+    routed = None if _names_saved_metric(named.field, scope=scope, bundle=bundle) else named_bound.routed_dotted
+    key = td.alias or _time_dimension_key(named, bound=bound, scope=scope, bundle=bundle, aliases=aliases)
+    return named.field_ref, routed, key
 
 
 def _time_dimension_claim(
@@ -2535,6 +2549,15 @@ def _check_dimension_calls(query: SlayerQuery, *, bundle: ResolvedSourceBundle) 
             _check_dimension_call(item.field, bundle=bundle)
 
 
+def _written_bucket(
+    td: TimeDimension, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    granularity: Granularity,
+) -> ValueKey:
+    """``td``'s bucket bound without the query's names; one reading an alias as its written-out twin."""
+    twin = written_twin(td, dimensions=query.dimensions or [], time_dimensions=query.time_dimensions or [])
+    return bind_time_dimension(td=twin or td, scope=scope, bundle=bundle, granularity=granularity).bound.value_key
+
+
 def _dedupe_equivalent_time_dimensions(
     query: SlayerQuery, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> SlayerQuery:
@@ -2549,7 +2572,7 @@ def _dedupe_equivalent_time_dimensions(
         with stale_spelling_position(f"time_dimensions[{i}]"):
             granularity = _td_granularity(td, bundle=bundle)
             try:
-                bucket = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity).bound.value_key
+                bucket = _written_bucket(td, query=query, scope=scope, bundle=bundle, granularity=granularity)
             except SlayerError:  # reads a name of the query, or fails where the entries bind
                 kept.append(td)
                 continue
