@@ -13,7 +13,7 @@ from slayer.core.errors import SlayerSqlColumnError
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable, Ref,
     SelectItem, SqlExpr, SqlName, SqlQuery, SqlSelect, StarSource, TableName, UnnestTable,
-    WindowCall, canonical_metric_text, map_refs,
+    WindowCall, canonical_metric_text, column_ref, map_refs, wildcard_ref,
 )
 
 #: Calls that aggregate nothing of their own.
@@ -54,7 +54,7 @@ def _row_level(node: Any) -> List[Any]:
 
 
 def _star(node: Any) -> bool:
-    return isinstance(node, StarSource) or (isinstance(node, DottedRef) and node.parts[-1] == "*")
+    return isinstance(node, StarSource) or wildcard_ref(node)
 
 
 def _children(node: Any) -> List[Any]:
@@ -262,7 +262,7 @@ class _Rewriter:
         return self.columns[key]
 
     def read(self, name: str, *, evaluated: bool = False) -> DottedRef:
-        return DottedRef(parts=(self.relation, name), quoted_parts=(False, False), evaluated=evaluated)
+        return column_ref(self.relation, name=name, evaluated=evaluated)
 
     def expr(self, expr: SqlExpr, *, outer: bool, grouping: bool = False) -> SqlExpr:
         """``expr`` reading the subquery; ``outer`` (``GROUP BY``, ``HAVING``, ``QUALIFY``, ``ORDER BY``) reads select
