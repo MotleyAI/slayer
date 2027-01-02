@@ -61,5 +61,5 @@ another name for its own (`plan_in_effect`).
 
 - [x] 5.1 `docs/concepts/`: one sentence each on the relationship-conditions and range-keys pages saying both work
   into a query-backed dataset; verify the pages build and are in `zensical.toml` nav.
-- [ ] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors), `poetry run la-arch-check`,
+- [x] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors), `poetry run la-arch-check`,
   and the local test scope from `la-affected-tests --base main`; verify all green.
