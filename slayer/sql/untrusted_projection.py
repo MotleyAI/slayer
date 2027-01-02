@@ -3,12 +3,13 @@
 A join across a provably but untrusted to-one hop is marked when emitted; :func:`project_untrusted_hops` then rewrites
 each SELECT reading one so its subtree is read through ``SELECT DISTINCT <keys>, <dimension values> FROM <subtree>
 WHERE <subtree conjuncts>``: a home row meets each distinct grouped value once, however many target rows repeat it.
-Any other column the statement reads across the hop comes from one representative row of each grouped value.
+Any other column the statement reads across the hop comes from one representative row of each grouped value. A
+projection nested in another's subtree also groups by the enclosing projection's grouped values.
 """
 
 from __future__ import annotations
 
-from typing import AbstractSet, Dict, Iterator, List, Optional, Set, Tuple, TypeVar
+from typing import AbstractSet, Dict, Iterator, List, Optional, Sequence, Set, Tuple, TypeVar
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
@@ -42,7 +43,8 @@ def project_untrusted_hops(statement: _E, *, minted: AbstractSet[str] = frozense
     are minted against the statement's identifiers other than the names composing it minted (``minted`` and the open
     collection's), which a projection reuses in a scope of its own."""
     taken = frozenset(identifiers_in(statement) - minted - open_minted())
-    for select in list(statement.find_all(exp.Select)):  # NOSONAR(S7504) — each rewrite edits the tree being walked
+    # Innermost first: a projection copies its subtree, so a derived table in it is projected before it is copied.
+    for select in reversed(list(statement.find_all(exp.Select))):  # NOSONAR(S7504) — each rewrite edits the tree
         _project_select(select, taken=taken)
     return statement
 
@@ -146,20 +148,23 @@ def _subtree_joins(joins: List[exp.Join], start: int) -> Tuple[Set[str], List[in
     return subtree, members
 
 
-def _project_select(select: exp.Select, *, taken: frozenset[str]) -> None:
+def _project_select(select: exp.Select, *, taken: frozenset[str], grouping: Sequence[Expr] = ()) -> None:
+    """Project every marked join of ``select``; ``grouping`` holds the values an enclosing projection groups by."""
     while True:
         joins: List[exp.Join] = list(select.args.get("joins") or [])
         start = next((i for i, j in enumerate(joins) if j.this.meta.get(UNTRUSTED_HOP)), None)
         if start is None:
             return
-        _Projection(select=select, joins=joins, start=start, taken=taken).apply()
+        _Projection(select=select, joins=joins, start=start, taken=taken, grouping=grouping).apply()
 
 
 class _Projection:
     """One marked join's rewrite inside ``select``."""
 
-    def __init__(self, *, select: exp.Select, joins: List[exp.Join], start: int, taken: frozenset[str]) -> None:
+    def __init__(self, *, select: exp.Select, joins: List[exp.Join], start: int, taken: frozenset[str],
+                 grouping: Sequence[Expr]) -> None:
         self.taken = taken
+        self.grouping = grouping
         self.predicate, self.matched, self.one, self.row = (minted_column(b, taken=taken) for b in "pmqr")
         self.select = select
         self.joins = joins
@@ -201,8 +206,8 @@ class _Projection:
         if holds is not None:
             group.append(holds)
             self.projected.append(holds.copy().as_(self.predicate))
-        inner = self._inner(inside=inside, group=group, other=other)
         self.relation.meta.pop(UNTRUSTED_HOP, None)
+        inner = self._inner(inside=inside, group=group, other=other)
         self.root.set("this", exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(self.alias))))
         if inner_only:
             self.root.set("side", None)
@@ -210,21 +215,26 @@ class _Projection:
         self.select.set("joins", self.outer_joins)
 
     def _inner(self, *, inside: List[Expr], group: List[Expr], other: List[Expr]) -> exp.Select:
-        """One row per distinct grouped value; the other reads taken from one representative subtree row of each."""
+        """One row per distinct grouped value; the other reads taken from one representative subtree row of each. A
+        marked join inside is projected here, grouping by this body's grouped values."""
         body = exp.select(*self.projected, *other).from_(self.relation.copy())
         for j in self.inner_joins:
             body.append("joins", j.copy())
         if inside:
             body = body.where(exp.and_(*(c.copy() for c in inside)))
         if not other:
-            return body.distinct()
+            body = body.distinct()
+            _project_select(body, taken=self.taken, grouping=[*self.grouping, *body.expressions])
+            return body
         # Any row will do; an ORDER BY over the grouped values (comparable by construction) satisfies dialects that
         # require one without ordering by a value whose type may have no ordering.
         order = [g.copy() for g in group] or [exp.Subquery(this=exp.select(exp.Null()))]
-        rank = exp.Window(this=exp.RowNumber(), partition_by=[g.copy() for g in group],
+        partition = [g.copy() for g in group]
+        rank = exp.Window(this=exp.RowNumber(), partition_by=partition,
                           order=exp.Order(expressions=[exp.Ordered(this=o) for o in order]))
-        numbered = exp.Subquery(this=body.select(rank.as_(self.row)),
-                                alias=exp.TableAlias(this=exp.to_identifier(self.one)))
+        body = body.select(rank.as_(self.row), copy=False)
+        _project_select(body, taken=self.taken, grouping=[*self.grouping, *partition])
+        numbered = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(self.one)))
         names = [exp.Column(this=p.args["alias"].copy(), table=exp.to_identifier(self.one))
                  for p in [*self.projected, *other]]
         first = exp.EQ(this=exp.Column(this=exp.to_identifier(self.row), table=exp.to_identifier(self.one)),
@@ -240,9 +250,9 @@ class _Projection:
         return inside, valued, [c for c in conjuncts if not any(c is o for o in own)]
 
     def _grouping_parts(self) -> List[Expr]:
-        """The parts whose subtree reads tell rows apart: the join keys, the outer filter and grouping, and the
-        condition of every other join a grouped value reads through."""
-        grouping = [self.select.args.get("where"), self.select.args.get("group")]
+        """The parts whose subtree reads tell rows apart: the join keys, the outer filter and grouping, an enclosing
+        projection's grouping, and the condition of every other join a grouped value reads through."""
+        grouping = [self.select.args.get("where"), self.select.args.get("group"), *self.grouping]
         if self.select.args.get("distinct") is not None:
             grouping.extend(self.select.expressions)
         parts = [p for p in [self.root.args.get("on"), *grouping] if p is not None]
