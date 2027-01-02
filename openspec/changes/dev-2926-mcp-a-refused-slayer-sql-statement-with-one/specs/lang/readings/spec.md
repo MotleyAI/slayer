@@ -76,10 +76,10 @@ alike.
 ### Requirement: A reading is reported as a read_as warning
 A reading made SHALL be reported as a warning of kind `read_as` carrying `written` and `read_as` and nothing else, on
 the response's warnings and as a Python warning, and SHALL be accepted wherever a response's warnings are read back
-(the REST response, the remote Python client). `written` SHALL be text of the statement as its author wrote it, and
-`read_as` the text it is read as: the readings inside the fragment are made first, and the fragment's own reading is
-written around their result. A reading that adds a `FROM` item SHALL name the
-item in `read_as`, after the spelling. Its sentence SHALL name both spellings and say that a saved statement needs the
+(the REST response, the remote Python client). `written` SHALL be the fragment as its author spelled it: their
+names, case and quoting, with whitespace collapsed, and `read_as` the text it is read as: the readings inside the
+fragment are made first, and the fragment's own reading is written around their result. A reading that adds a `FROM`
+item SHALL name the item in `read_as`, after the spelling. Its sentence SHALL name both spellings and say that a saved statement needs the
 second.
 
 #### Scenario: The payload
