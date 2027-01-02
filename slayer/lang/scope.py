@@ -240,7 +240,7 @@ def _unfound_member(source: Source, names: Tuple[SqlName, ...], *, own: List[Col
     if element is None:
         return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
     refused = element_member(source, names, column=element)
-    if element.element is None or not same_name(names[-1], ELEMENTS):
+    if not same_name(names[-1], ELEMENTS) or element.element is None:
         raise refused
     read(refused.carrying(reading(".".join(_spelled(names)), element.element)))
     return Resolved(column=element)
