@@ -203,7 +203,7 @@ class TestRejectAndAccept:
 
 
 class TestGatesSkipProbe:
-    """Non-sql-mode and parameterized datasets never trial-execute; a placeholder
+    """Non-sql-mode datasets and sources that cannot be bound never trial-execute; a placeholder
     in a field expression does not suppress the ``dataset.sql`` check."""
 
     async def test_sql_table_model_not_trial_executed(
@@ -254,22 +254,16 @@ class TestGatesSkipProbe:
         assert any("param_dataset" in m for m in _validator_logs(caplog, logging.INFO))
         assert _validator_logs(caplog, logging.WARNING) == []  # skip is INFO, not WARN
 
-    async def test_optional_block_placeholder_skipped_and_persists(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_a_block_outside_a_predicate_is_refused(self, tmp_path: Path) -> None:
         engine, storage = await _make_engine(tmp_path)
-        monkeypatch.setattr(
-            SlayerSQLClient, "get_result_column_types",
-            _raise(_op_error("no such table: orders")),
-        )
-        # Placeholder appears only inside a ``{? ?}`` optional block — still a
-        # placeholder in dataset.sql, so the probe is skipped.
+        # Binds to ``SELECT id FROM orders (1=1)``, which the trial refuses.
         model = _sql_dataset(
             "SELECT id FROM orders {? WHERE status = {status} ?}",
             name="optblock_dataset",
         )
-        await engine.save_dataset(model)
-        assert await storage.get_dataset("optblock_dataset", data_source=_DS) is not None
+        with pytest.raises(DatasetSqlValidationError):
+            await engine.save_dataset(model)
+        assert await storage.get_dataset("optblock_dataset", data_source=_DS) is None
 
     async def test_var_only_in_column_sql_still_validates_model_sql(
         self, tmp_path: Path
@@ -285,6 +279,47 @@ class TestGatesSkipProbe:
         )
         with pytest.raises(DatasetSqlValidationError):
             await engine.validate_sql_dataset_source(model)
+
+
+class TestParameterizedSourceTrialRunsBound:
+    """A parameterized source that binds is trial-run as a query passing no variables binds it."""
+
+    @pytest.mark.parametrize(("sql", "query_variables", "bound"), [
+        pytest.param("SELECT * FROM orders WHERE {? status = '{status}' ?}", {},
+                     "SELECT * FROM orders WHERE (1=1)", id="block"),
+        pytest.param("SELECT * FROM orders WHERE status = '{status}'", {"status": "completed"},
+                     "SELECT * FROM orders WHERE status = 'completed'", id="defaulted"),
+    ])
+    async def test_a_valid_source_is_trial_run_bound_and_saves(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str, query_variables: dict, bound: str,
+    ) -> None:
+        engine, storage = await _make_engine(tmp_path)
+        seen: list[str] = []
+        real = SlayerSQLClient.get_result_column_types
+
+        async def spied(self: SlayerSQLClient, probe: TypeProbe) -> dict[str, ResultColumnType]:
+            seen.append(probe.sql)
+            return await real(self, probe)
+
+        monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", spied)
+        model = _sql_dataset(sql, name="bound").model_copy(update={"query_variables": query_variables})
+        await engine.save_dataset(model)
+        assert seen == [_trial(bound)]
+        assert await storage.get_dataset("bound", data_source=_DS) is not None
+
+    @pytest.mark.parametrize(("sql", "query_variables"), [
+        pytest.param("SELECT * FROM missing_table WHERE {? status = '{status}' ?}", {}, id="block"),
+        pytest.param("SELECT * FROM missing_table WHERE status = '{status}'", {"status": "completed"},
+                     id="defaulted"),
+    ])
+    async def test_a_source_broken_under_its_defaults_is_refused(
+        self, tmp_path: Path, sql: str, query_variables: dict,
+    ) -> None:
+        engine, storage = await _make_engine(tmp_path)
+        model = _sql_dataset(sql, name="broken_bound").model_copy(update={"query_variables": query_variables})
+        with pytest.raises(DatasetSqlValidationError):
+            await engine.save_dataset(model)
+        assert await storage.get_dataset("broken_bound", data_source=_DS) is None
 
 
 class TestInconclusiveWarnsAndSaves:

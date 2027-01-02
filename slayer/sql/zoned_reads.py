@@ -15,7 +15,8 @@ from sqlglot.expressions.core import Expression
 
 from slayer.core.keys import display_token, KeyPath
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.models import DatasetField, SlayerDataset, physical_column_sql
+from slayer.core.statement_memo import memoised
 from slayer.core.time_spine import is_spine
 from slayer.core.time_zones import CIVIL
 from slayer.core.warnings import TimeZoneUndeclaredWarning
@@ -121,8 +122,18 @@ def source_zone(field: DatasetField, *, dataset: SlayerDataset, setting: ZoneSet
 
 def field_for_column(dataset: SlayerDataset, column: str) -> Optional[DatasetField]:
     """The field reading source column ``column`` (the one named so first); ``None`` when none does."""
-    readers = [f for f in dataset.fields if f.is_base and f.physical_name == column]
-    return next((f for f in readers if f.name == column), readers[0] if readers else None)
+    return memoised(("field_for_column", id(dataset)), holds=(dataset,), build=lambda: _column_readers(dataset)).get(column)
+
+
+def _column_readers(dataset: SlayerDataset) -> dict[str, DatasetField]:
+    """``field_for_column`` of every source column ``dataset``'s base fields read."""
+    out: dict[str, DatasetField] = {}
+    for f in dataset.fields:
+        if f.is_base:
+            column = physical_column_sql(sql=f.definition_sql, name=f.name)
+            if column not in out or f.name == column != out[column].name:
+                out[column] = f
+    return out
 
 
 def is_list_position(field: Optional[DatasetField]) -> bool:

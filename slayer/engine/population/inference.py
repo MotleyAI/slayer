@@ -35,7 +35,7 @@ from slayer.core.relationship_search import (
 )
 from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, neighbors, provably_to_one, resolved_terminal, reverse_token, walk,
-    walk_terminal, with_list_children,
+    walk_terminal, list_universe,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import (
@@ -56,7 +56,7 @@ from slayer.engine.population.anchors import (
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.extensions import declared_names, respelled, stage_view
 from slayer.engine.population.dimension_routing import safe_route_reachable
-from slayer.engine.population.stage_reading import SiblingStage, sibling_stand_in, with_query_backed
+from slayer.engine.population.stage_reading import SiblingStage, StageZones, sibling_stand_in, with_query_backed
 from slayer.core.syntax import (
     name_segments,
     AggCall,
@@ -73,6 +73,7 @@ from slayer.core.syntax import (
 )
 from slayer.ir.source_bundle import LinkageAnchor, anchor_display
 from slayer.storage.document_loading import all_or_raise
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 
 # Probe verdicts per (candidate, determination item).
@@ -375,7 +376,7 @@ def _walk_to_one(
         return (None, _UNREACHABLE, ())
     if chain is None:
         return (None, _NO_EDGE, ())
-    universe = with_list_children(datasets_by_name)
+    universe = list_universe(datasets_by_name)
     if not all(provably_to_one(edge=e, target_dataset=universe[e.to])
                or (associate and _associates(edge=e, datasets_by_name=universe)) for e in chain):
         return (None, _UNREACHABLE, ())
@@ -523,7 +524,7 @@ def possible_determiners(
 ) -> list[str]:
     """``candidates`` that may determine every item: reaching its anchor along hops ``_walk_to_one`` admits, or reading
     its first segment as their own; every viable or ambiguity-blocked candidate is among them."""
-    universe = with_list_children(datasets_by_name)
+    universe = list_universe(datasets_by_name)
     incident: dict[str, list[OrientedRelationship]] = {}
 
     def hops(name: str) -> list[OrientedRelationship]:
@@ -1456,7 +1457,8 @@ async def infer_rows(
                                                                  anchors=set())
     ds = _resolve_datasource(ds_by_dataset=ds_by_dataset, data_source=data_source, anchors=anchors)
     datasets_by_name = scopes[ds]
-    view = _extended_view(query, stored=datasets_by_name, siblings=siblings, data_source=ds)
+    zones = await _stage_zones(query, storage=storage, data_source=ds, siblings=siblings, stored=datasets_by_name)
+    view = _extended_view(query, stored=datasets_by_name, siblings=siblings, data_source=ds, zones=zones)
     named = stages & (read | _filter_anchor_names(query))
     unread = frozenset(siblings[n].identity for n in stages - named) | _shadowed(named, stored=datasets_by_name)
     return InferredRows(
@@ -1479,19 +1481,32 @@ def _shadowed(siblings: set[str], *, stored: Mapping[str, SlayerDataset]) -> fro
     return frozenset(found)
 
 
+async def _stage_zones(query: SlayerQuery, *, storage: StorageBackend, data_source: str,
+                       siblings: Mapping[str, SiblingStage], stored: Mapping[str, SlayerDataset]) -> StageZones:
+    """What the stages ``query`` reads convert timestamps by, as its plan reads them."""
+    datasource = await storage.get_datasource(data_source) if data_source else None
+    stages = {*siblings, *(s.identity for s in siblings.values()), *(n for s in siblings.values() for n in s.named),
+              *(d.name for d in stored.values() if d.source_queries)}
+    return StageZones(zone=query.time_zone, datasource_zone=datasource.time_zone if datasource is not None else None,
+                      dialect=dialect_for_ds_type(datasource.type if datasource is not None else None),
+                      stages=frozenset(stages))
+
+
 def _extended_view(
     query: SlayerQuery, *, stored: dict[str, SlayerDataset], siblings: Mapping[str, SiblingStage], data_source: str,
+    zones: StageZones,
 ) -> dict[str, SlayerDataset]:
     """``stored`` as the binder reads it for ``query``: each stage-backed dataset — a stored query-backed one, a sibling
     stage under its identity, spelled by its name — as its schema defines it, then the query's extensions."""
     if not (query.extensions or siblings or any(d.source_queries for d in stored.values())):
         return stored
-    backed = with_query_backed(stored)
+    backed = with_query_backed(stored, zones=zones)
     try:
         query = respelled(query, tiers=[sorted(s.identity for s in siblings.values()), list(stored)])
     except AmbiguousReferenceError:
         pass  # the binder refuses it
-    hosts = {s.identity: sibling_stand_in(s, name=n, query=query, datasets=backed, data_source=data_source)
+    hosts = {s.identity: sibling_stand_in(s, name=n, query=query, datasets=backed, data_source=data_source,
+                                          zones=zones)
              for n, s in siblings.items()}
     return stage_view(query, stored=backed, hosts=hosts)[0]
 

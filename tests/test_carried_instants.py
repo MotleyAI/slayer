@@ -116,7 +116,7 @@ class TestCarried:
 # --------------------------------------------------------------------------- #
 class TestNoInstant:
     @pytest.mark.parametrize(("dimension", "relationship", "population"), [
-        ("plan_history.plan.name", "plan", None),
+        ("plan_history.plan.name", "plan", "plan_history"),
         ("orders.customer.region_at.region", "region_at", None),
         ("tier_history.tier_at_sale.customer.region_at.region", "region_at", "tier_history"),
     ], ids=["the versioned dataset is the root", "reached by a plain hop", "reached against an interval hop"])
@@ -214,9 +214,10 @@ class TestRowValue:
 
     async def test_the_spine_never_binds_an_instant(self, backend: str) -> None:
         async with engine(backend) as eng:
-            query = q(time_dimensions=[{"field": "time_spine.timestamp", "granularity": "year",
-                                                      "date_range": ["2024-01-01", "2025-12-31"]}],
-                                    dimensions=["plan_history.plan.name"])
+            query = q(population="plan_history",
+                      time_dimensions=[{"field": "time_spine.timestamp", "granularity": "year",
+                                        "date_range": ["2024-01-01", "2025-12-31"]}],
+                      dimensions=["plan_history.plan.name"])
             with pytest.raises(SlayerError) as raised:
                 await eng.execute(query)
         assert "plan" in refusal(raised.value)

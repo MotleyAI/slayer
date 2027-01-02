@@ -42,6 +42,8 @@ from slayer.core.errors import (
     UnresolvedEnvironmentVariableError,
 )
 from slayer.core.models import (
+    AUTHORED_ATTRIBUTES,
+    GENERATED_ATTRIBUTES,
     Aggregation,
     DatasetField,
     DatasourceConfig,
@@ -1712,9 +1714,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             dataset_level_change = True
             changes.append("set composite")
         if source_queries is not None:
-            # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
+            # Query-backed: its own fields stay, engine.save_dataset regenerates its output columns.
             dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source_statement=statement,
-                           source=None, composite=None, fields=[], primary_key=[], unique_keys=[])
+                           source=None, composite=None, fields=list(dataset.own_fields), primary_key=[],
+                           unique_keys=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
 
@@ -1795,9 +1798,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"No changes specified for dataset '{dataset_name}'."
 
         # --- Phase 5: Validate and save ---
-        # Query-backed datasets route through engine.save_dataset so the
-        # engine-managed field cache is refreshed and user-supplied cache
-        # fields are rejected.
+        # Query-backed datasets route through engine.save_dataset, which regenerates their output columns.
         # Before the round trip below, which drops what the converted source queries carry.
         notes: list[SlayerWarning] = [*deprecated_inputs_of(dataset.source_queries or [])]
         try:
@@ -1806,17 +1807,24 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"Validation error: {exc}"
 
         if validated.source_queries:
-            # fields are engine-managed here; reject explicit user supply
-            # rather than silently dropping it.
-            if fields is not None:
+            generated = {f.name for f in validated.generated_columns}
+            # An edit of only authored attributes is an annotation's, even one clearing its last.
+            supplied = [s.get("name") for s in fields or [] if s.get("name") in generated
+                        and not (set(s) - {"name"} and set(s) <= {"name", *AUTHORED_ATTRIBUTES})]
+            if supplied:
                 return (
-                    "Validation error: cannot supply 'fields' on a "
-                    f"query-backed dataset ('{dataset_name}'). Fields are "
-                    "engine-managed (auto-derived from the backing query)."
+                    f"Validation error: dataset '{dataset_name}' is query-backed; its output columns are "
+                    f"auto-generated and must not be supplied (got {supplied}, each a field with no expression)."
                 )
-            # Strip the cached fields so save_dataset repopulates them from a
-            # fresh expansion of the backing query.
-            validated = validated.model_copy(update={"fields": []})
+            columns = {f.name for f in validated.annotated_columns}
+            overridden = [(s["name"], a) for s in fields or [] if s.get("name") in columns
+                          for a in GENERATED_ATTRIBUTES if a in s]
+            if overridden:
+                return (
+                    f"Validation error: dataset '{dataset_name}' is query-backed; an annotation of an output column "
+                    f"sets none of what its backing query generates (got {overridden})."
+                )
+            validated = validated.model_copy(update={"fields": list(validated.own_fields)})
         # save_dataset refreshes a query-backed dataset's cache (and may recompute its
         # data_source, so cleanup below uses the returned identity); otherwise it
         # normalizes, validates Mode-A relationship paths and trial-executes a raw-sql source.
@@ -2371,7 +2379,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.
 
-        Returns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.
+        Returns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, source_not_checked findings, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.
         """
         if data_source is not None:
             # Fail loudly on an unknown name — an empty result is otherwise

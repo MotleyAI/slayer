@@ -119,4 +119,5 @@ statement reaches only the members, fields and metrics it lists (`fields`/`metri
 Saving a statement as a dataset (`create_dataset` with `query=`) makes it query-backed: its CTEs are stored as
 stages and the statement as written, its columns become the dataset's fields (an unaliased path flattens into a `__`
 name: `customers.name` → `customers__name`), and the cached fields refresh only when the dataset is saved again.
+It may declare more `fields`, each with an `expression` over its columns (`amount_sum * 2`).
 Read one like any dataset.

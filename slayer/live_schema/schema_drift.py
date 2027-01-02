@@ -41,6 +41,7 @@ from slayer.core.query import QueryDimension, SlayerQuery, extension_dataset_nam
 from slayer.core.time_spine import default_time_field
 from slayer.core.vocabulary import attribute_used, name_twins, old_keywords
 from slayer.core.warnings import BrokenDependentWarning
+from slayer.sql.bound_source import BoundSource, bound_source
 from slayer.sql.dialects.reflection import TableKeyReadFailure, info_schema_list_element
 from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.live_schema.introspect_utils import reflect_columns, reflect_table_keys
@@ -356,13 +357,27 @@ class CompleteMemberFinding(BaseModel):
     error: str | None = None
 
 
+class SourceNotCheckedFinding(BaseModel):
+    """Report-only: an ``sql``-mode source that cannot be bound without variables, so it is not trial-run."""
+
+    finding: Literal["source_not_checked"] = "source_not_checked"
+    dataset_name: str
+    data_source: str
+    detail: str
+
+    @computed_field
+    @property
+    def summary(self) -> str:
+        return f"Dataset '{self.dataset_name}' source is not checked: {self.detail}"
+
+
 #: Validation entries that report rather than delete (cleanup writes an untyped finding in).
 REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding,
-                        CompleteMemberFinding)
+                        CompleteMemberFinding, SourceNotCheckedFinding)
 
 #: One entry of a ``validate_datasets`` report.
 DriftReportEntry = (EditDatasetDelete | WholeDatasetDelete | NarrowedAccessFinding | RetypeFinding | UntypedFinding
-                    | OntologyFinding | RangeKeyFinding | CompleteMemberFinding)
+                    | OntologyFinding | RangeKeyFinding | CompleteMemberFinding | SourceNotCheckedFinding)
 
 
 def unloadable_dataset_delete(*, error: StoredDocumentLoadError) -> WholeDatasetDelete:
@@ -2219,9 +2234,11 @@ async def _live_columns_for_sql_dataset(
     *,
     dataset: SlayerDataset,
     client: SqlClient,
+    sql: str | None = None,
 ) -> ingestion.SqlResultTypes | None:
-    """Trial-execute ``dataset``'s source query with a 0-row guard; return its result types, or None on failure."""
-    query = dataset.source_query(dialect_for_ds_type(client.datasource.type))
+    """Trial-execute ``sql`` (default: ``dataset``'s bound source) with a 0-row guard; its result types, or None on
+    failure."""
+    query = sql if sql is not None else bound_source(dataset=dataset, dialect=dialect_for_ds_type(client.datasource.type)).sql
     if not query:
         return None
     try:
@@ -2399,12 +2416,11 @@ def _sql_dataset_source_refs(*, sql: str, dialect: str) -> SourceRefs | None:
     return refs
 
 
-async def _source_tables_resolve(
-    *, dataset: SlayerDataset, client: SqlClient
-) -> bool:
-    """Whether every table AND column in ``dataset``'s source query accepts a 0-row probe; True ⇒ the SQL itself is broken (not drift), any probe failure keeps the drift classification."""
+async def _source_tables_resolve(*, sql: str, client: SqlClient) -> bool:
+    """Whether every table AND column in source ``sql`` accepts a 0-row probe; True ⇒ the SQL itself is broken (not
+    drift), any probe failure keeps the drift classification."""
     dialect = dialect_for_ds_type(client.datasource.type)
-    refs = _sql_dataset_source_refs(sql=dataset.source_query(dialect) or "", dialect=dialect.sqlglot_name)
+    refs = _sql_dataset_source_refs(sql=sql, dialect=dialect.sqlglot_name)
     if refs is None:
         return False
     for table, columns in refs.items():
@@ -2601,19 +2617,18 @@ async def _sql_trials(
     *,
     datasource: DatasourceConfig,
     client: SqlClient,
-    sql_datasets: list[SlayerDataset],
+    sources: list[tuple[SlayerDataset, str]],
     snapshot: DriftSnapshot | None,
 ) -> dict[str, _SqlTrial]:
-    """Trial results keyed by SQL text: one trial per distinct text not already in ``snapshot``."""
+    """Trial results keyed by bound source text: one trial per distinct text not already in ``snapshot``."""
 
-    async def _invalid_sql(dataset: SlayerDataset, live_cols: ingestion.SqlResultTypes | None) -> bool:
-        return live_cols is None and await _source_tables_resolve(dataset=dataset, client=client)
+    async def _invalid_sql(sql: str, live_cols: ingestion.SqlResultTypes | None) -> bool:
+        return live_cols is None and await _source_tables_resolve(sql=sql, client=client)
 
     trials: dict[str, _SqlTrial] = dict(snapshot.sql_trials) if snapshot is not None else {}
-    dialect = dialect_for_ds_type(datasource.type)
-    pending = {m.source_query(dialect) or "": m for m in sql_datasets if (m.source_query(dialect) or "") not in trials}
+    pending = {sql: m for m, sql in sources if sql not in trials}
     live = await asyncio.gather(
-        *(_live_columns_for_sql_dataset(dataset=m, client=client) for m in pending.values())
+        *(_live_columns_for_sql_dataset(dataset=m, client=client, sql=sql) for sql, m in pending.items())
     )
     if any(cols is None for cols in live):
         # A failed trial is drift evidence only while the datasource is reachable.
@@ -2623,7 +2638,7 @@ async def _sql_trials(
             if snapshot is not None:
                 snapshot.unreachable = f"datasource {datasource.name!r} unreachable: {exc}"
             raise
-    flags = await asyncio.gather(*map(_invalid_sql, pending.values(), live))
+    flags = await asyncio.gather(*map(_invalid_sql, pending, live))
     for sql_text, live_cols, invalid_sql in zip(pending, live, flags):
         trials[sql_text] = _SqlTrial.of(live_cols, invalid_sql=invalid_sql)
         if snapshot is not None:
@@ -2638,27 +2653,34 @@ async def _collect_sql_diffs(
     client: SqlClient,
     snapshot: DriftSnapshot | None = None,
     findings: list[RetypeFinding | UntypedFinding] | None = None,
+    not_checked: list[SourceNotCheckedFinding] | None = None,
 ) -> dict[str, tuple[ToDeleteEntry | None, set[str]]]:
-    """Trial-execute each sql-mode dataset concurrently and produce its diff; re-type findings append to
-    ``findings``."""
+    """Trial-execute each sql-mode dataset's bound source concurrently and produce its diff; re-type findings append
+    to ``findings``, a source that cannot be bound to ``not_checked``."""
     out: dict[str, tuple[ToDeleteEntry | None, set[str]]] = {}
     if not sql_datasets:
         return out
-    trials = await _sql_trials(
-        datasource=datasource, client=client, sql_datasets=sql_datasets, snapshot=snapshot,
-    )
-    # A zero-row trial carries column types only where the cursor reports them.
-    compare_types = dialect_for_ds_type(datasource.type).cursor_reports_types
     dialect = dialect_for_ds_type(datasource.type)
+    bound: dict[str, BoundSource] = {m.name: bound_source(dataset=m, dialect=dialect) for m in sql_datasets}
+    sources = [(m, sql) for m in sql_datasets if (sql := bound[m.name].sql) is not None]
+    trials = await _sql_trials(datasource=datasource, client=client, sources=sources, snapshot=snapshot)
+    # A zero-row trial carries column types only where the cursor reports them.
+    compare_types = dialect.cursor_reports_types
     for dataset in sql_datasets:
-        trial = trials[dataset.source_query(dialect) or ""]
+        if (sql := bound[dataset.name].sql) is None:
+            out[dataset.name] = (None, set())
+            if not_checked is not None:
+                not_checked.append(SourceNotCheckedFinding(dataset_name=dataset.name, data_source=dataset.data_source,
+                                                        detail=bound[dataset.name].reason or ""))
+            continue
+        trial = trials[sql]
         out[dataset.name] = diff_sql_dataset(
             dataset=dataset, live_columns=trial.live_columns, invalid_sql=trial.invalid_sql,
         )
         if findings is not None and compare_types:
             findings.extend(sql_dataset_retype_findings(
                 dataset=dataset, live_columns=trial.live_columns,
-                temporal_text=dialect_for_ds_type(datasource.type).temporal_text_compatible,
+                temporal_text=dialect.temporal_text_compatible,
             ))
     return out
 
@@ -2676,12 +2698,13 @@ async def validate_datasource(
     available_in_ds: set[str] | None = None,
     snapshot: DriftSnapshot | None = None,
     findings_out: list[RetypeFinding | UntypedFinding] | None = None,
+    not_checked_out: list[SourceNotCheckedFinding] | None = None,
 ) -> list[ToDeleteEntry]:
     """Validate ``datasets`` (all one DS) against the live schema through ``client``. Read-only.
 
     ``available_in_ds`` names every dataset of the DS (default: ``datasets``); a
     ``snapshot`` scopes introspection to ``datasets``' objects and reuses its facts;
-    ``findings_out`` collects the report-only re-type findings.
+    ``findings_out`` collects the report-only re-type findings, ``not_checked_out`` the sources not trial-run.
     """
     if not datasets:
         return []
@@ -2704,6 +2727,7 @@ async def validate_datasource(
         client=client,
         snapshot=snapshot,
         findings=findings_out,
+        not_checked=not_checked_out,
     )
     return list(compute_datasource_drops(
         datasets=datasets,

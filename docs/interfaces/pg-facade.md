@@ -224,7 +224,7 @@ A session setting is a default for every statement on the connection. Set it wit
 | `slayer.to_many_handling` | `associate` or `error`. |
 | `slayer.variables` | Values for `{variables}`, written as the body of `variables = (…)`, such as `'d = 10'`. |
 | `slayer.population_inferred` | The statement setting of the same name. |
-| `slayer.native_names` | The statement setting of the same name. |
+| `slayer.native_names` | Deprecated, with no effect, until 3.0. A statement run while it is on carries a warning. |
 
 A flag takes `on`, `off`, `true`, `false`, `yes`, `no`, `1` or `0`. The statement's own `WITH (…)` wins over `SET`,
 and `SET` wins over the connect-time value. `RESET ALL` and `DISCARD ALL` clear them all.

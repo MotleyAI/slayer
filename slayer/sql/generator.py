@@ -112,6 +112,7 @@ from slayer.ir.planned import (
     SemiJoinFilter,
     SemiJoinHop,
     SetRelationInput,
+    SingleValueProducerKernel,
     SpineFactor,
     StageKind,
     TrailingWindowProducerKernel,
@@ -303,13 +304,29 @@ class AggRenderSpec(BaseModel):
     argument: Optional[str] = None
 
 
-def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot]) -> bool:
+def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill]) -> bool:
     """``fill``'s member is a coarser bucket of another filled member's column: derived from it, never crossed."""
-    member = slot_of(fill.column).key
+    member = fill.member
     return isinstance(member, TimeTruncKey) and any(
         isinstance(other, TimeTruncKey) and other != member and other.source == member.source
         and nests_into(other.granularity, member.granularity)
-        for other in (slot_of(f.column).key for f in fills if f is not fill))
+        for other in (f.member for f in fills if f is not fill))
+
+
+def _cells_by_slot(
+    named: Iterable[Tuple[str, str]], *, members: Mapping[str, Any], sid_of: Mapping[Any, str], extra: Sequence[str],
+) -> Dict[str, str]:
+    """Each cell column by its main dimension slot (its ``members`` key), or an agreement column by its own name."""
+    out: Dict[str, str] = {}
+    for name, col in named:
+        member = members.get(name)
+        if member is not None and member in sid_of:
+            out[sid_of[member]] = col
+        elif member is None and name in extra:
+            out[name] = col
+        else:
+            raise ValueError("a row-source plan projects a column that is no dimension of its stage")
+    return out
 
 
 def _crossed(union: Expression, *, columns: Sequence[str], filled: Mapping[str, Expression],
@@ -1898,7 +1915,7 @@ class SQLGenerator:
         if (
             as_cte_body
             and producer_kernel is not None
-            and producer_kernel.kind != "plain"
+            and producer_kernel.kind not in ("plain", "single_value")
         ):
             window_rows, self._gen_window_rows = self._gen_window_rows, None
             return self._render_kernel_producer_body(
@@ -1969,8 +1986,7 @@ class SQLGenerator:
         )
         needs_group_by = has_aggregation or dim_only_dedup
         if needs_group_by and group_by_keys:
-            for gb in group_by_keys.values():
-                base_select = base_select.group_by(gb)
+            base_select = base_select.group_by(*group_by_keys.values())
 
         if having_clause is not None:
             base_select = base_select.having(having_clause)
@@ -2830,10 +2846,7 @@ class SQLGenerator:
             select_columns[idx] = composite.as_(full_alias, quoted=True)
         has_aggregation = has_aggregation or grand_total
 
-        base_select = exp.Select()
-        for col in select_columns:
-            base_select = base_select.select(col)
-        base_select = base_select.from_(from_clause)
+        base_select = exp.Select().select(*select_columns).from_(from_clause)
         base_select = _apply_joins(select=base_select, joins=base_joins)
         # Attach each regroup producer on its partition grain (null-safe LEFT, or CROSS for a grand total);
         # cardinality-preserving.
@@ -3135,12 +3148,10 @@ class SQLGenerator:
         # through the one ranked shape — the LEFT JOIN's NULL row of an empty
         # interval ranks 1 and yields NULL, matching sum (D3).
         if plan.ranking_time_key is not None:
-            rank_inner = exp.Select()
-            for ga in grain_aliases:
-                rank_inner = rank_inner.select(
-                    grain_col(ga).as_(exp.to_identifier(ga, quoted=True)))
-            rank_inner = rank_inner.select(_src_col("_w_value").as_("_w_value"))
-            rank_inner = rank_inner.select(build_rank_key(_src_col("_w_rank")))
+            rank_inner = exp.Select().select(
+                *(grain_col(ga).as_(exp.to_identifier(ga, quoted=True)) for ga in grain_aliases),
+                _src_col("_w_value").as_("_w_value"), build_rank_key(_src_col("_w_rank")),
+            )
             rank_inner = rank_inner.select(build_rank_field(
                 partition_by=[grain_col(ga) for ga in grain_aliases],
                 ranking_time=ranked_ordered(
@@ -3211,15 +3222,14 @@ class SQLGenerator:
             dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect),
         )
 
-        outer = exp.Select()
-        for ga in grain_aliases:
-            shown = self._grouped_display(grain_col(ga), key=grain_keys.get(ga))
-            outer = outer.select(shown.as_(exp.to_identifier(ga, quoted=True)) if isinstance(shown, exp.AnyValue)
-                                 else shown)
-        outer = outer.select(agg_expr.as_(exp.to_identifier(full_agg_alias, quoted=True)))
+        shown_grain = [self._grouped_display(grain_col(ga), key=grain_keys.get(ga)) for ga in grain_aliases]
+        outer = exp.Select().select(
+            *(shown.as_(exp.to_identifier(ga, quoted=True)) if isinstance(shown, exp.AnyValue) else shown
+              for ga, shown in zip(grain_aliases, shown_grain)),
+            agg_expr.as_(exp.to_identifier(full_agg_alias, quoted=True)),
+        )
         outer = _framed(outer)
-        for ga in grain_aliases:
-            outer = outer.group_by(self._grain_key(grain_col(ga), key=grain_keys.get(ga)))
+        outer = outer.group_by(*(self._grain_key(grain_col(ga), key=grain_keys.get(ga)) for ga in grain_aliases))
 
         # Return AST: rendering here and re-parsing later would re-introduce the dotted-alias corruption on BigQuery.
         return outer, grain_aliases
@@ -3273,16 +3283,16 @@ class SQLGenerator:
         def src(name: str) -> exp.Column:
             return exp.Column(this=exp.to_identifier(name), table=exp.to_identifier("_src"))
 
-        select = framed
-        for ga in grain_aliases:
-            shown = self._grouped_display(base(ga), key=grain_keys.get(ga))
-            select = select.select(shown.as_(exp.to_identifier(ga, quoted=True)))
-        for name, input_type in picked:
-            select = select.select(self._pick_once(src(name), input_type=input_type).as_(exp.to_identifier(name)))
-        for ga in grain_aliases:
-            select = select.group_by(self._grain_key(base(ga), key=grain_keys.get(ga)))
-        for i in range(n_entity_keys):
-            select = select.group_by(src(f"_w_ek{i}"))
+        select = framed.select(
+            *(self._grouped_display(base(ga), key=grain_keys.get(ga)).as_(exp.to_identifier(ga, quoted=True))
+              for ga in grain_aliases),
+            *(self._pick_once(src(name), input_type=input_type).as_(exp.to_identifier(name))
+              for name, input_type in picked),
+        )
+        select = select.group_by(
+            *(self._grain_key(base(ga), key=grain_keys.get(ga)) for ga in grain_aliases),
+            *(src(f"_w_ek{i}") for i in range(n_entity_keys)),
+        )
         return exp.Subquery(this=select, alias=exp.TableAlias(this=exp.to_identifier("_src")))
 
     def _ranked_scope_expr(
@@ -3588,10 +3598,8 @@ class SQLGenerator:
         if passing:
             cols.append(exp.Min(this=exp.column(RANK_PASS_FIELD)).as_(RANK_PASS_FIELD))
         deduped = exp.Select().select(*cols).from_(exp.Subquery(this=inner, alias=exp.TableAlias(this=ent)))
-        for n, k in members.items():
-            deduped = deduped.group_by(self._grain_key(exp.column(n), key=k))
-        for ref in entity_refs:
-            deduped = deduped.group_by(ref.copy())
+        deduped = deduped.group_by(*(self._grain_key(exp.column(n), key=k) for n, k in members.items()),
+                                   *(ref.copy() for ref in entity_refs))
         rank_key = exp.column(RANK_KEY_FIELD)
         ranked = exp.Select().select(
             *(exp.column(n) for n in members), exp.column(RANK_VALUE_FIELD), rank_key.copy(),
@@ -3955,8 +3963,7 @@ class SQLGenerator:
             )
         if restriction is not None:
             inner = inner.where(restriction)
-        for g in group:
-            inner = inner.group_by(g)
+        inner = inner.group_by(*group)
 
         base_subq = exp.Subquery(
             this=inner, alias=exp.TableAlias(this=exp.to_identifier("_base")),
@@ -4024,9 +4031,7 @@ class SQLGenerator:
         ]
         outer_cols.append(agg_expr.as_(exp.to_identifier(agg_alias, quoted=True)))
         outer = exp.Select().select(*outer_cols).from_(base_subq)
-        for alias in grain_aliases:
-            outer = outer.group_by(self._grain_key(_base_col(alias), key=grain_key_of[alias]))
-        return outer
+        return outer.group_by(*(self._grain_key(_base_col(alias), key=grain_key_of[alias]) for alias in grain_aliases))
 
     @staticmethod
     def _window_rows_base(rows: _WindowRows, *, plan, aliases_by_slot_id) -> exp.Select:
@@ -4075,9 +4080,7 @@ class SQLGenerator:
               for a, k in grain_key_of.items()),
             pick.as_(exp.to_identifier(agg_alias, quoted=True)),
         ).from_(exp.Subquery(this=ranked, alias=exp.TableAlias(this=exp.to_identifier(RANKED_SOURCE_ALIAS))))
-        for a, k in grain_key_of.items():
-            outer = outer.group_by(self._grain_key(col(a), key=k))
-        return outer
+        return outer.group_by(*(self._grain_key(col(a), key=k) for a, k in grain_key_of.items()))
 
     def _window_endpoints_base(self, *, kernel, plan, slots_by_id, aliases_by_slot_id) -> exp.Select:
         """The windowed producer's cells: the population's, each named as the producer's grain column."""
@@ -4135,10 +4138,7 @@ class SQLGenerator:
             _emit(tslot, self._build_date_trunc(col_expr=raw, key=tslot.key))
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
-            base = exp.Select().select(*cols).from_(_cte_table(driving))
-            for g in group:
-                base = base.group_by(g)
-            return base
+            return exp.Select().select(*cols).from_(_cte_table(driving)).group_by(*group)
         # ROW filters gate the visible grain; the trailing window in the _src join reaches rows before them via
         # plan.where_filter_ids (a strict subset).
         self._resolve_where_filter_relationships_via_scope(
@@ -4170,9 +4170,7 @@ class SQLGenerator:
             base, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
         )
-        for g in group:
-            base = base.group_by(g)
-        return base
+        return base.group_by(*group)
 
     def _render_with_combined_attaches(  # NOSONAR(S3776) — orchestration of host ``_base`` CTE + per-plan ``_cm_*`` CTEs + combined SELECT + transform-chain step CTEs + outer ORDER BY/LIMIT wrap. Each block is a coherent compilation stage sharing planned_query / slots_by_id / cma_slot_ids / seen_base_ids state; extracting per-stage helpers would scatter the cross-cutting state.
         self,
@@ -4376,8 +4374,7 @@ class SQLGenerator:
                 and not base_has_agg
             )
             if (base_has_agg or base_dim_only_dedup) and base_group_by:
-                for gb in base_group_by.values():
-                    base_select = base_select.group_by(gb)
+                base_select = base_select.group_by(*base_group_by.values())
             if base_having is not None:
                 base_select = base_select.having(base_having)
 
@@ -4842,27 +4839,21 @@ class SQLGenerator:
         dims = [sid for sid in planned_query.grain or [] if aliases_by_slot_id.get(sid)]
         key_names = {sid: aliases_by_slot_id[sid][0] for sid in dims}
         _check_stage_rows_named(stage_rows, key_names=key_names, slots_by_id=slots_by_id)
-        # A cell plan spells a dimension by its alias, or by its field when it is a coarser grain's restriction.
-        names = {
-            name: sid for sid in dims
-            for name in (slots_by_id[sid].declared_name, *slots_by_id[sid].public_aliases, slots_by_id[sid].public_name)
-            if name
-        }
+        sid_of = {slots_by_id[sid].key: sid for sid in dims}
         hoisted: List[CteEntry] = []
 
-        def cells(plan, extra: Sequence[str] = ()) -> Tuple[Expression, Dict[str, str]]:
-            """``plan`` as a derived table, and its column per main dimension slot (an agreement column per its own
-            name)."""
+        def cells(branch: PlannedRowBranch, extra: Sequence[str] = ()) -> Tuple[Expression, Dict[str, str]]:
+            """``branch``'s cells as a derived table, and its column per main dimension slot (an agreement column per
+            its own name)."""
+            plan = branch.cells
             ctes, body = self._render_producer_split(producer=plan, bundle=plan.stage_bundle or bundle)
             hoisted.extend(ctes)
             cell_slots = {s.id: s for s in plan.slots}
             outputs = [e.alias_or_name for e in body.expressions]
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
-            public = {sid: cell_slots[sid].public_name or cell_slots[sid].declared_name for sid in plan.projection}
-            if any(public[sid] not in names and public[sid] not in extra for sid in plan.projection):
-                raise ValueError("a row-source plan projects a column that is no dimension of its stage")
-            return body, {names.get(public[sid], public[sid]): col for sid, col in zip(plan.projection, outputs)}
+            names = [cell_slots[sid].public_name or cell_slots[sid].declared_name or "" for sid in plan.projection]
+            return body, _cells_by_slot(zip(names, outputs), members=branch.members, sid_of=sid_of, extra=extra)
 
         # A spine stage's rows are every bucket × its tuples' union (semantics Axiom 15).
         spine_sids = [sid for sid in dims if planned_query.spine is not None
@@ -4887,8 +4878,7 @@ class SQLGenerator:
         if planned_query.row_supply.fills:
             union = self._fill_crossed(
                 union=union, columns=[key_names[sid] for sid in (*tuple_sids, *spine_sids)],
-                fills=planned_query.row_supply.fills,
-                slot_of=lambda column: slots_by_id[names[column]], key_names=key_names, names=names,
+                fills=planned_query.row_supply.fills, sid_of=sid_of, key_names=key_names, slots_by_id=slots_by_id,
                 bundle=bundle, hoisted=hoisted)
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
         host = allocator.allocate("_base_host")
@@ -5011,7 +5001,7 @@ class SQLGenerator:
         type and named as its stage names it, an agreement column (its own, or one of ``extra`` it agrees on) by its
         own name. Also each projected column's name by its identity (a slot id, else its own name)."""
         extra = [*extra, *branch.extra]
-        body, by_col = cells(branch.cells, extra)
+        body, by_col = cells(branch=branch, extra=extra)
         alias = f"_cells{index}"
         order = list(by_col) if keep is None else [c for c in keep if c in by_col]
         columns = {col_id: key_names.get(col_id, col_id) for col_id in order}
@@ -5033,7 +5023,7 @@ class SQLGenerator:
                 r_body, r_by = self._row_branch_rows(index=f"{index}_{j}", branch=restrict, cells=cells, keep=None,
                                                      key_names=key_names, slots_by_id=slots_by_id, extra=extra)
             else:
-                r_body, r_by = cells(restrict.cells, extra)
+                r_body, r_by = cells(branch=restrict, extra=extra)
             on = build_grain_joinback_condition(pairs=self._keyed_pairs([
                 (relation_column(col, relation=r_alias), relation_column(by_col[col_id], relation=alias),
                  slots_by_id[col_id].key if col_id in slots_by_id else None)
@@ -5045,21 +5035,24 @@ class SQLGenerator:
         return select, columns
 
     def _fill_crossed(
-        self, *, union: Expression, columns: List[str], fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot],
-        key_names: Dict[str, str], names: Dict[str, str], bundle: ResolvedSourceBundle, hoisted: List[CteEntry],
+        self, *, union: Expression, columns: List[str], fills: Sequence[PlannedFill], sid_of: Mapping[Any, str],
+        key_names: Dict[str, str], slots_by_id: Dict[str, ValueSlot], bundle: ResolvedSourceBundle,
+        hoisted: List[CteEntry],
     ) -> Expression:
         """``union`` with each filled member's column crossed with its fill set's values, the other columns' distinct
         tuples kept, each value cast to its member's type (semantics Axiom 15); ``union``'s own cells kept too."""
         filled: Dict[str, Expression] = {}
         sources: List[Expression] = []
-        slots = {key_names[sid]: slot_of(name) for name, sid in names.items() if sid in key_names}
-        for i, fill in enumerate(f for f in fills if not _derived_fill(f, fills=fills, slot_of=slot_of)):
+        slots = {key_names[sid]: slots_by_id[sid] for sid in key_names}
+        for i, fill in enumerate(f for f in fills if not _derived_fill(f, fills=fills)):
+            if fill.member not in sid_of:
+                raise ValueError("a fill names no dimension of its stage")
             ctes, body = self._render_producer_split(producer=fill.cells, bundle=fill.cells.stage_bundle or bundle)
             hoisted.extend(ctes)
             alias = f"_fill{i}"
-            column = key_names[names[fill.column]]
+            column = key_names[sid_of[fill.member]]
             value = relation_column(body.expressions[0].alias_or_name, relation=alias)
-            slot = slot_of(fill.column)
+            slot = slots_by_id[sid_of[fill.member]]
             # A bucket member reads its values as its own bucket: one spelling of each instant (typed equality); a
             # coarser bucket of its column is derived from it, never crossed.
             if isinstance(slot.key, TimeTruncKey):
@@ -6461,12 +6454,33 @@ class SQLGenerator:
             )
             for s in producer.slots
         }
+        if isinstance(attach.kernel, SingleValueProducerKernel):
+            body = self._single_valued(body, columns=[col_by_sid[sid] for sid in producer.projection],
+                                       values={col_by_sid[sid] for sid in attach.kernel.value_slot_ids})
         entries.append(Node(
             name=cte_name, phase="producer", query=body,
             depends_on=[*[h.name for h in hoisted], *([window_rows.relation] if window_rows else []),
                         *self._reuse_deps_of(cte_name)],
         ))
         return entries, col_by_sid
+
+    def _single_valued(self, body: exp.Select, *, columns: Sequence[str], values: AbstractSet[str]) -> exp.Select:
+        """``body`` as one row per tuple of its non-``values`` columns, each of ``values`` NULL where the tuple holds
+        several rows; a ``Decimal`` value stays carried as the dialect carries one."""
+        keys = [c for c in columns if c not in values]
+        carried = {s.alias_or_name for s in body.selects
+                   if isinstance(read := s.unalias(), Expression) and self._dialect.carries_decimal(read)}
+        rows = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier("_v")))
+        single = exp.EQ(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1))
+
+        def value(c: str) -> Expression:
+            read = exp.Case(ifs=[exp.If(this=single.copy(), true=exp.AnyValue(this=relation_column(c, relation="_v")))])
+            return self._dialect.carry_decimal(read) if c in carried else read
+
+        return exp.Select().select(
+            *(relation_column(c, relation="_v").as_(c, quoted=True) for c in keys),
+            *(value(c).as_(c, quoted=True) for c in columns if c in values),
+        ).from_(rows).group_by(*(relation_column(c, relation="_v") for c in keys))
 
     def _render_window_aware_split(
         self, *, attach, bundle, window_rows: Optional[_WindowRows],
@@ -8446,8 +8460,8 @@ class SQLGenerator:
         self, *, select: exp.Select, order_terms: Sequence[exp.Ordered], planned_query,
     ) -> exp.Select:
         """``select`` with ``order_terms`` and the plan's dialect pagination applied."""
-        for term in order_terms:
-            select = select.order_by(term)
+        if order_terms:
+            select = select.order_by(*order_terms)
         return self._dialect.apply_pagination(
             select, limit=planned_query.limit, offset=planned_query.offset,
         )

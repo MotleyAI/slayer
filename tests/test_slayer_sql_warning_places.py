@@ -32,7 +32,7 @@ LOCATED = {
     "broadcast": ("SELECT customers.tags.value AS tag, SUM(amount) AS total FROM orders GROUP BY 1 "
                   "WITH (to_many_handling = 'broadcast')", ["total"]),
     ASSOCIATED: ("SELECT customers.tags.value AS tag, SUM(amount) AS total FROM orders GROUP BY 1", ["total"]),
-    "unrelated_dataset": ("SELECT customers.tier AS tier, SUM(amount) AS total, COUNT(products.id) AS stocked "
+    "unrelated_dataset": ("SELECT customers.tier AS tier, SUM(amount) AS total, AGG(COUNT(products.id)) AS stocked "
                           "FROM orders GROUP BY 1", ["stocked"]),
     "degenerate_reaggregation": ("SELECT customer_id, MAX(SUM(amount)) AS top FROM orders GROUP BY 1", ["top"]),
     PUSHED: (FILTERED.format(condition="customers.tags.value = 'b'"), ["customers.tags.value = 'b'"]),

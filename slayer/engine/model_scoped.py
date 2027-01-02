@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any, Dict, List, Optional
 
-from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.query import (
+    OrderItem, QueryDimension, QueryMetric, ReplacedName, SlayerQuery, TimeDimension, noting_replaced,
+)
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.engine.extensions import declared_names, query_names
 from slayer.engine.model_scope_tree import ModelScope
@@ -82,16 +84,28 @@ def _without(aliases: Sequence[str], name: Optional[str]) -> Sequence[str]:
 
 def _dimension_entry(d: QueryDimension, *, scope: ModelScope, aliases: Sequence[str]) -> QueryDimension:
     """``d`` expanded; a bare model-scoped metric keys by its declared name."""
-    named = None if d.alias else scope.bare(d.field, aliases=aliases)
+    bare = scope.bare(d.field, aliases=aliases)
     expanded = scope.text(d.field, aliases=aliases)
     if expanded == d.field:
         return d
-    return d.model_copy(update={"field": expanded, **({"alias": named.name} if named else {})})
+    keyed = {"alias": bare.name} if bare is not None and not d.alias else {}
+    return noting_replaced(entry=d.model_copy(update={"field": expanded, **keyed}),
+                           names=_replaced(text=d.field, scope=scope, aliases=aliases, whole=bare is not None))
 
 
 def _time_dimension_entry(td: TimeDimension, *, scope: ModelScope, aliases: Sequence[str]) -> TimeDimension:
     expanded = scope.text(td.field, aliases=aliases)
-    return td if expanded == td.field else td.model_copy(update={"field": expanded})
+    if expanded == td.field:
+        return td
+    whole = scope.bare(td.field, aliases=aliases) is not None
+    return noting_replaced(entry=td.model_copy(update={"field": expanded}),
+                           names=_replaced(text=td.field, scope=scope, aliases=aliases, whole=whole))
+
+
+def _replaced(text: str, *, scope: ModelScope, aliases: Sequence[str], whole: bool) -> List[ReplacedName]:
+    """The model-scoped names ``text`` reads, each with its expression; ``whole`` when ``text`` is one such name."""
+    return [ReplacedName(written=written, text=reads, model_metric=True, whole=whole)
+            for written, reads in scope.reads(text=text, aliases=aliases)]
 
 
 def _order_item(item: OrderItem, *, scope: ModelScope, aliases: Sequence[str]) -> OrderItem:

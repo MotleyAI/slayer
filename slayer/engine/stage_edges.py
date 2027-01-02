@@ -105,25 +105,28 @@ _COMPOSED = {
 
 def _cardinality(
     edge: OrientedRelationship, *, keys: Sequence[str], grain: Optional[Sequence[str]],
+    stage_keys: Sequence[Sequence[str]] = (),
 ) -> Optional[RelationshipCardinality]:
-    """The target side keeps the edge's arity; the stage side is one iff the grain is covered by the key."""
+    """The target side keeps the edge's arity; the stage side is one iff the key covers the grain or another key of the
+    stage."""
     target_one = _one(cardinality=edge.cardinality, target_side=True)
     if target_one is None:
         return None
-    stage_one = grain is not None and set(grain) <= set(keys)
+    stage_one = (grain is not None and set(grain) <= set(keys)) or any(k and set(k) <= set(keys) for k in stage_keys)
     return _COMPOSED[(stage_one, target_one)]
 
 
 def inherited_edges(
     *, fields: Sequence[StageField], grain: Optional[Sequence[str]], root: Optional[SlayerDataset],
-    datasets_by_name: Dict[str, SlayerDataset], whole: bool = False,
+    datasets_by_name: Dict[str, SlayerDataset], whole: bool = False, keys: Sequence[Sequence[str]] = (),
 ) -> Tuple[InheritedEdge, ...]:
-    """Every edge touching a dataset the stage reads whose key the stage passes through, oriented from the stage;
-    ``whole``: the stage is ``root``'s own rows, keeping ``root``'s edges to itself and a declared condition it
-    cannot restate."""
+    """Every edge touching a dataset the stage reads whose key the stage passes through, oriented from the stage, its
+    stage side judged against ``grain`` and the stage's other ``keys``; ``whole``: the stage is ``root``'s own rows,
+    keeping ``root``'s edges to itself and a declared condition it cannot restate."""
     if root is None:
         return ()
-    out = _candidates(fields=fields, root=root, grain=grain, datasets_by_name=datasets_by_name, whole=whole)
+    out = _candidates(fields=fields, root=root, grain=grain, datasets_by_name=datasets_by_name, whole=whole,
+                      keys=keys)
     keeps = _name_keepers([inherited for inherited, _, _ in out])
     return tuple(inherited if i in keeps else _unnamed(inherited=inherited, edge=edge, own=own)
                  for i, (inherited, edge, own) in enumerate(out))
@@ -143,7 +146,7 @@ def alias_edges(*, operand: SlayerDataset, fields: Sequence[str],
 
 def _candidates(
     fields: Sequence[StageField], *, root: SlayerDataset, grain: Optional[Sequence[str]],
-    datasets_by_name: Dict[str, SlayerDataset], whole: bool,
+    datasets_by_name: Dict[str, SlayerDataset], whole: bool, keys: Sequence[Sequence[str]] = (),
 ) -> List[Tuple[InheritedEdge, OrientedRelationship, Mapping[str, str]]]:
     """Each inherited edge under its source name, with the edge it derives from and the stage's fields at its
     position."""
@@ -159,7 +162,7 @@ def _candidates(
             own = names.get(key, {})
             for edge in _incident(dataset, own=whole and not path, datasets_by_name=datasets_by_name):
                 inherited = _inherit(edge=edge, at=key, names=names, grain=grain, datasets_by_name=datasets_by_name,
-                                     whole=whole)
+                                     whole=whole, keys=keys)
                 if inherited is None:
                     continue
                 # One source edge is inherited once per key mapping; mappings the relationships equate are one mapping.
@@ -245,6 +248,7 @@ def _positions(
 def _inherit(
     edge: OrientedRelationship, *, at: _Position, names: Mapping[_Position, Mapping[str, str]],
     grain: Optional[Sequence[str]], datasets_by_name: Mapping[str, SlayerDataset], whole: bool = False,
+    keys: Sequence[Sequence[str]] = (),
 ) -> Optional[InheritedEdge]:
     if edge.product is not None or edge.lateral is not None or edge.to not in datasets_by_name:
         return None
@@ -263,7 +267,7 @@ def _inherit(
     return InheritedEdge(
         to=edge.to, from_columns=from_columns, to_columns=tuple(t for _, t in edge.column_pairs), name=origin.name,
         join_type=JoinType.LEFT if declaration.query_local else edge.join_type,
-        cardinality=_cardinality(edge=edge, keys=from_columns, grain=grain),
+        cardinality=_cardinality(edge=edge, keys=from_columns, grain=grain, stage_keys=keys),
         trusted=edge.trusted,
         origin=origin,
         condition=condition,

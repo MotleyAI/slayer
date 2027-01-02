@@ -16,7 +16,7 @@ QUERY = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric
 
 async def test_runs_a_query(tmp_path, monkeypatch):
     if STUB:
-        monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+        monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query, catalog=None: "SELECT nosuch FROM nowhere", raising=False)
     async with scott_engine("duckdb", tmp_path) as engine:
         assert (await engine.execute(QUERY)).data
 
@@ -52,7 +52,7 @@ QUERY = {"population": "emp", "dimensions": ["emp.deptno"]}
 @pytest.fixture
 async def runs_at_teardown(tmp_path, monkeypatch):
     yield
-    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query, catalog=None: "SELECT nosuch FROM nowhere", raising=False)
     async with scott_engine("duckdb", tmp_path) as engine:
         await engine.execute(QUERY)
 
@@ -70,7 +70,7 @@ QUERY = {"population": "emp", "metrics": ["emp.job", {"metric": "count(emp.*)", 
 
 
 async def test_runs_a_normalised_query(tmp_path, monkeypatch):
-    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query, catalog=None: "SELECT nosuch FROM nowhere", raising=False)
     async with scott_engine("duckdb", tmp_path) as engine:
         assert (await engine.execute(QUERY)).data
 '''
@@ -85,7 +85,7 @@ QUERY = {"population": "emp", "dimensions": ["emp.deptno"]}
 
 @pytest.mark.no_slayer_sql_harvest
 async def test_opts_out(tmp_path, monkeypatch):
-    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+    monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query, catalog=None: "SELECT nosuch FROM nowhere", raising=False)
     async with scott_engine("duckdb", tmp_path) as engine:
         assert (await engine.execute(QUERY)).data
 '''
@@ -163,7 +163,7 @@ QUERY = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric
 
 async def test_strict(tmp_path, monkeypatch):
     if STUB:
-        monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query: "SELECT nosuch FROM nowhere", raising=False)
+        monkeypatch.setattr(slayer.lang, "to_slayer_sql", lambda query, catalog=None: "SELECT nosuch FROM nowhere", raising=False)
     async with scott_engine("duckdb", tmp_path) as engine:
         with strict_round_trip(rows=True):
             assert (await engine.execute(QUERY)).data

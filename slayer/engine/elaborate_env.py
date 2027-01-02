@@ -13,7 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import (
-    Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional,
+    Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional, Protocol,
     Sequence, Set, Tuple, TypeGuard, cast,
 )
 
@@ -164,7 +164,9 @@ from slayer.ir.planned import MaskTyping
 from slayer.ir.elaborated import (
     AttachedConstituent, ConjunctTyping, ElaboratedQuery, ExpressionEntry, PositionVerdict, Term,
 )
-from slayer.ir.bound import BoundFilter, DeclaredMetric, OrderSpec, WholeListRead, bound_filter_from_key
+from slayer.ir.bound import (
+    BoundFilter, DeclaredMetric, NameKind, NameRead, OrderSpec, WholeListRead, bound_filter_from_key,
+)
 from slayer.ir.prebound import ModePolicy, PreboundQuery
 from slayer.ir.terms import (
     Aggregate,
@@ -249,8 +251,10 @@ def ground_filter_constituents(cj: ValueKey, *, dim_keys: frozenset, query_grain
     return substitute_value_keys(cj, mapping) if mapping else cj
 
 
-#: The first sub-key of a key a grain does not determine (semantics Axiom 5), else ``None``.
-GrainWitness = Callable[[ValueKey, Grain], Optional[ValueKey]]
+class GrainWitness(Protocol):
+    """The first sub-key of ``key`` that ``grain`` does not determine (semantics Axiom 5), else ``None``."""
+
+    def __call__(self, *, key: ValueKey, grain: Grain) -> Optional[ValueKey]: ...
 
 
 def undetermined_partition_keys(
@@ -263,7 +267,7 @@ def undetermined_partition_keys(
         if not (is_partitioned_consumer(n.key) and classes.combined_admits(n, position=position, root=root)):
             continue
         for pk in n.key.partition_keys or ():
-            if witness(pk, grain) is not None:
+            if witness(key=pk, grain=grain) is not None:
                 yield n.key, pk
 
 
@@ -335,20 +339,20 @@ def type_filter_conjunct(
 
 def every_grain_determines(key: ValueKey, *, witness: GrainWitness) -> bool:
     """The empty grain, so every grain, determines ``key`` (Axiom 5): a literal or a singleton's column."""
-    return witness(key, Grain.EMPTY) is None
+    return witness(key=key, grain=Grain.EMPTY) is None
 
 
 def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitness) -> List[ValueKey]:
-    """Row-level refs outside aggregate subtrees not available at query grain.
-    A subtree equal to a query dimension's bound key IS the grouped value —
-    available at query grain wholesale."""
+    """Row-level refs outside aggregate subtrees the query grain does not determine (Axiom 5); a dimension's bound
+    key is its grouped value."""
     blockers: List[ValueKey] = []
+    grain = Grain.of(dim_keys)
 
     def _walk(k: ValueKey) -> None:
         if k in dim_keys or isinstance(k, AggregateKey):
             return
         if is_row_leaf(k):
-            blockers.extend(() if every_grain_determines(k, witness=witness) else (k,))
+            blockers.extend(() if witness(key=k, grain=grain) is None else (k,))
             return
         for c in _row_ref_children(k):
             _walk(c)
@@ -968,8 +972,35 @@ def _entry(
 
 
 
-def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Optional[QueryPart] = None) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
-    """Grain rules for one computed dimension; ``part`` defaults to the dimension ``name``."""
+def _read_behind(aggregates: Sequence[AggregateKey], *, reads: Sequence[NameRead]) -> Optional[NameRead]:
+    """The first of ``reads`` whose key holds one of ``aggregates``."""
+    wanted = set(aggregates)
+    return next((r for r in reads if any(k in wanted for k in walk_value_keys(r.key))), None)
+
+
+def _reference(read: NameRead) -> List[RemedyReference]:
+    return [RemedyReference(native=read.spelling, field=True)]
+
+
+def _named(read: NameRead) -> str:
+    return f"{'aliased ' if read.kind is NameKind.METRIC_ALIAS else ''}{read.spelling!r}"
+
+
+def _name_fix(read: NameRead, *, nested: bool) -> List[Remedy]:
+    """The fix of an ungrained aggregate that entered a dimension through the reference ``read``, ``nested`` in a
+    transform or not."""
+    if read.kind is NameKind.METRIC_ALIAS:
+        kind = RemedyKind.METRIC_ALIAS_IN_DIMENSION
+    else:
+        kind = RemedyKind.METRIC_IN_DIMENSION if nested or not read.whole else RemedyKind.METRIC_AS_DIMENSION
+    return [Remedy(kind=kind, references=_reference(read))]
+
+
+def check_computed_dimension(  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
+    *, name, bound, distinct_dimension_values, part: Optional[QueryPart] = None, reads: Sequence[NameRead] = (),
+) -> None:
+    """Grain rules for one computed dimension; ``part`` defaults to the dimension ``name``. An aggregate that entered
+    through one of ``reads`` is refused by that reference."""
     part = part or QueryPart(kind=PartKind.DIMENSIONS, name=name)
     all_keys = list(walk_value_keys(bound.value_key))
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
@@ -987,6 +1018,20 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Op
             )
         ungrained = [a for a in inner_aggs if a.partition_keys is None and not is_ranked_over_cells(a)]
         if ungrained:
+            read = _read_behind(aggregates=ungrained[:1], reads=reads)
+            if read is not None and not distinct_dimension_values:
+                # Raw rows refuse any aggregate, so partition_by= is no fix here.
+                raise ComputedDimensionError(
+                    summary=f"The computed dimension references the metric {read.spelling!r}, an aggregate, so it "
+                    "cannot be used with distinct_dimension_values=False (raw rows).",
+                    part=part, remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_REFERENCE, references=_reference(read))],
+                )
+            if read is not None:
+                raise ComputedDimensionError(
+                    summary=f"The metric {_named(read)} aggregates with no partition_by=, so in a dimension it would "
+                    "aggregate over the query's own dimensions and add no grouping.",
+                    part=part, remedies=_name_fix(read=read, nested=True),
+                )
             raise ComputedDimensionError(
                 summary=f"The aggregate '{ungrained[0].agg}"
                 f"({dotted_key_display(ungrained[0].source)})' inside the transform in the "
@@ -999,6 +1044,13 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Op
     if not aggs:
         return  # row-level
     if not distinct_dimension_values:
+        read = _read_behind(aggregates=aggs, reads=reads)
+        if read is not None:
+            raise DistinctDimensionValuesError(
+                summary=f"The computed dimension references the metric {read.spelling!r}, an aggregate, so it cannot "
+                "be used with distinct_dimension_values=False (raw rows).",
+                part=part, remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_REFERENCE, references=_reference(read))],
+            )
         raise DistinctDimensionValuesError(
             summary="The computed dimension references an aggregate, so it cannot "
             "be used with distinct_dimension_values=False (raw rows).",
@@ -1009,6 +1061,13 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Op
     for agg in aggs:
         # A first / last over an aggregate is typed by its operand (semantics Axiom 5).
         if agg.partition_keys is None and not is_ranked_over_cells(agg):
+            read = _read_behind(aggregates=[agg], reads=reads)
+            if read is not None:
+                raise ComputedDimensionError(
+                    summary=f"The metric {_named(read)} aggregates with no partition_by=, so in a dimension it would "
+                    "aggregate over the query's own dimensions and add no grouping.",
+                    part=part, remedies=_name_fix(read=read, nested=False),
+                )
             raise ComputedDimensionError(
                 summary="The aggregate inside the computed dimension must declare "
                 "the grain it aggregates over with partition_by=, e.g. "
@@ -2605,22 +2664,24 @@ def check_window_duration(*, window_val) -> None:
     parse_window_duration(window_val)
 
 
-def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
-    """First row-level leaf of ``key`` (a transform: of its input) not in
-    ``exempt``, or None. Aggregates and nested transforms are opaque."""
+def _first_row_leaf(key: ValueKey, *, exempt: frozenset, determined: Callable[[ValueKey], bool]) -> Optional[ValueKey]:
+    """First row-level leaf of ``key`` (a transform: of its input) neither in ``exempt`` nor ``determined``, or None.
+    Aggregates and nested transforms are opaque."""
     if isinstance(key, TransformKey):
-        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(o, exempt=exempt)) is not None),
-                    None)
-    return _first_opaque_row_leaf(key, exempt=exempt)
+        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(
+            o, exempt=exempt, determined=determined)) is not None), None)
+    return _first_opaque_row_leaf(key, exempt=exempt, determined=determined)
 
 
-def _first_opaque_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
+def _first_opaque_row_leaf(
+    key: ValueKey, *, exempt: frozenset, determined: Callable[[ValueKey], bool],
+) -> Optional[ValueKey]:
     if key in exempt or isinstance(key, (AggregateKey, TransformKey)):
         return None
     if is_row_leaf(key):
-        return key
+        return None if determined(key) else key
     for c in key.children():
-        found = _first_opaque_row_leaf(c, exempt=exempt)
+        found = _first_opaque_row_leaf(c, exempt=exempt, determined=determined)
         if found is not None:
             return found
     return None
@@ -2632,10 +2693,15 @@ _RELATIONSHIP_REMEDY = "Declare relationship cardinality or a covering unique ke
 _TRANSFORM_INPUT_RULES = {"reject_boolean": frozenset({"change", "change_pct"})}
 
 
-def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
+def check_transform_inputs(*, roots, projected_grain_keys: frozenset, witness: GrainWitness) -> None:
     """Judge every transform node's own input (pre-lowering): no boolean-shaped
     input for ``change`` / ``change_pct``, and no row-level leaf refining the
-    consumer grain — a leaf that is not a projected query dimension."""
+    consumer grain — one the projected grain does not determine (Axiom 5)."""
+    grain = Grain.of(projected_grain_keys)
+
+    def determined(leaf: ValueKey) -> bool:
+        return witness(key=leaf, grain=grain) is None
+
     for root in roots:
         for k in walk_value_keys(root):
             if not isinstance(k, TransformKey):
@@ -2649,7 +2715,7 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                     suggestion="Shift the predicate itself with time_shift, or compare "
                     "the shifted values instead.",
                 )
-            leaf = _first_row_leaf(k, exempt=projected_grain_keys)
+            leaf = _first_row_leaf(k, exempt=projected_grain_keys, determined=determined)
             if leaf is None:
                 continue
             disp = dotted_key_display(leaf)
@@ -2720,7 +2786,7 @@ def check_transform_partition_keys_in_operand_grain(
                 continue
             operand = operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
             for pk in k.partition_keys:
-                if witness(pk, operand) is None:
+                if witness(key=pk, grain=operand) is None:
                     continue
                 members = ", ".join(sorted(dotted_key_display(m) for m in operand))
                 raise PartitionKeyError(
@@ -2747,7 +2813,7 @@ def check_window_keys_in_operand_grain(
 
 def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], witness: GrainWitness) -> None:
     for c in k.children():
-        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(c, grain) is None:
+        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(key=c, grain=grain) is None:
             continue
         shown = _window_operand_display(c, root=root)
         raise WindowFunctionError(

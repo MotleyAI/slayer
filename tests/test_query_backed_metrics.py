@@ -102,3 +102,14 @@ async def test_the_catalog_lists_a_view_metric_as_a_measure_column(backend: Back
                                       name="clerks")
         assert [m.name for m in entry.measures] == ["clerk_sal"]
         assert "clerk_sal" not in entry.fields
+
+
+async def test_the_catalog_lists_a_views_declared_field(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate({
+            "name": "clerks", "data_source": QUERY_DS, "source_queries": [CLERK_ROWS],
+            "fields": [{"name": "double_sal", "expression": "sal * 2"}]}))
+        catalog = StorageCatalog(engine.storage)
+        entry = await catalog.dataset(model=CatalogModel(name=QUERY_DS, data_source=QUERY_DS, datasets=["clerks"]),
+                                      name="clerks")
+        assert list(entry.fields) == ["empno", "deptno", "sal", "double_sal"]

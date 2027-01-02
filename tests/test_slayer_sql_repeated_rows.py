@@ -288,7 +288,7 @@ async def test_a_subquery_reads_the_joins_column_by_its_bare_name(scott: SlayerQ
 @MODULE_LOOP
 async def test_agg_of_no_aggregate_beside_a_naked_aggregate_is_refused_under_native_names(
         scott: SlayerQueryEngine) -> None:
-    with pytest.raises(error("AggArgumentError")):
+    with pytest.raises(error("MeasureTypeError")):
         await run(scott, f"SELECT SUM(d.deptno) AS s, AGG(e.sal + 1) AS a FROM {DEPT} {NATIVE}")
 
 

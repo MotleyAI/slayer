@@ -34,8 +34,7 @@ BY_CARRIER = concept_query(dimensions=[dim("Flight.operated_by.name", "name")],
                            metrics=[metric("count(Flight.*)", "n")])
 BY_CARRIER_ROWS = [("American", 4), ("Delta", 2)]
 DELAYS = concept_query(dimensions=[dim("Airport.code", "code"), dim("Airport.average_departure_delay", "d")])
-STATEMENT = ("SELECT Carrier.name, count(Flight.*) AS n FROM Carrier GROUP BY 1 "
-             "WITH (ontology = 'Flights', native_names = TRUE)")
+STATEMENT = "SELECT Carrier.name, count(Flight.*) AS n FROM Carrier GROUP BY 1 WITH (ontology = 'Flights')"
 #: A root-less stage over a concept stage; ``Person`` is mapped from ``PERSONS``, so only the rewrite reads it.
 INCOMES = [{"name": "p", "ontology": PEOPLE, "dimensions": [dim("Person.nr", "nr"), dim("Person.earns", "income")]},
            {"dimensions": ["p.nr", "p.income"]}]
@@ -188,7 +187,7 @@ async def test_a_statement_and_back(tmp_path: Path, backend: str) -> None:
     async with flights_engine(backend, tmp_path) as engine:
         text = to_slayer_sql(BY_CARRIER)
         assert "ontology = 'Flights'" in text
-        assert "native_names = TRUE" in text
+        assert "native_names" not in text
         assert sorted(result_rows(await run_sql(engine, text))) == BY_CARRIER_ROWS
         assert await round_trip_problem(engine, BY_CARRIER, data_source=FLIGHTS_DS) is None
 
@@ -208,16 +207,14 @@ async def test_the_ontology_setting(tmp_path: Path) -> None:
     async with flights_engine("duckdb", tmp_path) as engine:
         [query] = await converted(engine, STATEMENT)
         assert (query["ontology"], query["population"]) == (FLIGHTS, "Carrier")
-        without = STATEMENT.replace(", native_names = TRUE", "")
-        assert "ontology" in str(await refused(engine, without, BASE_ERROR))
         wrong_type = STATEMENT.replace("'Flights'", "TRUE")
         assert "ontology" in str(await refused(engine, wrong_type, BASE_ERROR))
 
 
 async def test_the_ontology_setting_in_a_cte(tmp_path: Path) -> None:
     text = ("WITH per_carrier AS (SELECT Flight.operated_by.name AS name, count(Flight.*) AS n FROM Flight GROUP BY 1 "
-            "WITH (ontology = 'Flights', native_names = TRUE)) "
-            "SELECT max(per_carrier.n) AS most FROM per_carrier WITH (native_names = TRUE)")
+            "WITH (ontology = 'Flights')) "
+            "SELECT max(per_carrier.n) AS most FROM per_carrier")
     async with flights_engine("duckdb", tmp_path) as engine:
         stage, final = await converted(engine, text)
         assert stage["ontology"] == FLIGHTS

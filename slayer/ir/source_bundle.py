@@ -5,7 +5,7 @@ The orchestrator builds this once at execute start; the binder reads it purely.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
@@ -16,6 +16,7 @@ from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import with_list_children
 from slayer.core.models import (
+    authored,
     DatasetField,
     DatasetRelationship,
     SlayerDataset,
@@ -25,6 +26,8 @@ from slayer.core.models import (
 from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
 from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
 from slayer.core.source_measures import MeasureRelationColumn
+from slayer.core.stage_keys import StageKey
+from slayer.core.statement_memo import memoised
 
 __all__ = [
     "InnerRestriction",
@@ -260,6 +263,11 @@ class ResolvedSourceBundle(BaseModel):
         not incidentally), then the referenced datasets, de-duplicated by name with
         the source winning. Production bundles already list the source among
         ``referenced_datasets``; a hand-built bundle that omits it still exposes it."""
+        datasets = (self.population, *self.referenced_datasets)
+        return dict(memoised(("datasets_by_name", *map(id, datasets)), holds=datasets,
+                             build=lambda: self._datasets_by_name()))
+
+    def _datasets_by_name(self) -> Dict[str, SlayerDataset]:
         out: Dict[str, SlayerDataset] = {}
         if self.population is not None:
             out[self.population.name] = self.population
@@ -402,6 +410,16 @@ def _dataset_field_of(c: StageField) -> DatasetField:
     return field if c.written is None else field.written_as(*c.written)
 
 
+def _read_fields(columns: List[DatasetField], *, saved: Optional[SlayerDataset]) -> List[DatasetField]:
+    """A stage's output ``columns``, each carrying what ``saved`` annotates it with, then the declared fields of
+    ``saved``, each unresolved and in place of a column of its name."""
+    derived = [f.unresolved() for f in saved.declared_fields] if saved is not None else []
+    annotations = {f.name: authored(f) for f in saved.annotated_columns} if saved is not None else {}
+    shadowed = {f.name for f in derived}
+    return [*(f.model_copy(update=annotations[f.name]) if f.name in annotations else f
+              for f in columns if f.name not in shadowed), *derived]
+
+
 def dataset_from_stage_schema(
     *,
     name: str,
@@ -411,32 +429,37 @@ def dataset_from_stage_schema(
     field_sql: Optional[Dict[str, str]] = None,
     default_time_dimension: Optional[str] = None,
     saved: Optional[SlayerDataset] = None,
+    declared_names: AbstractSet[str] = frozenset(),
 ) -> SlayerDataset:
     """The dataset a stage's output is read as: over its CTE (``sql=None``) or over ``sql``, with its inherited edges
-    and the relationships and filters of ``saved``, the stored query-backed dataset it reads as (declared edges win).
+    and the declared fields, relationships and filters of ``saved``, the stored query-backed dataset it reads as
+    (declared edges win). A declared field is unresolved, and stands in place of an output column of its name.
 
-    A single-field grain is a one-field unique key; a composite grain the primary key.
+    A single-field grain is a one-field unique key; a composite grain the primary key; each derived key a unique key;
+    none with a member a declared field of ``saved`` or in ``declared_names`` takes the name of.
     """
-    grain = list(schema.grain or [])
-    if not all(any(c.name == g for c in schema.fields) for g in grain):
-        grain = []  # a key over fields the stage does not show proves nothing
+    taken = {*declared_names, *(f.name for f in saved.declared_fields)} if saved is not None else set(declared_names)
+    grain, derived = _stage_key_sets(schema, taken=taken)
     field_sql = field_sql or {}
     dataset = SlayerDataset(
         name="_stage",
         data_source=data_source,
         source="_stage" if sql is None else sql,
         primary_key=grain if len(grain) > 1 else [],
-        unique_keys=[grain] if len(grain) == 1 else [],
+        unique_keys=[*([grain] if len(grain) == 1 else []), *(list(k.fields) for k in derived)],
         fields=[_stage_field(_dataset_field_of(c), native=field_sql.get(c.name)) for c in schema.fields],
     )
     declared = list(saved.relationships) if saved is not None else []
+    fields = _read_fields(dataset.fields, saved=saved)
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
-    _check_relationship_keys(dataset_name=name, fields=dataset.fields, relationships=declared)
-    names = {f.name for f in dataset.fields}
-    carried = [_carried_edge(c) for c in schema.carried_aliases]
+    _check_relationship_keys(dataset_name=name, fields=fields, relationships=declared)
+    names = {f.name for f in fields}
+    # A declared edge named like a carried alias is read in its place.
+    named = {r.name for r in declared if r.name}
+    carried = [_carried_edge(c) for c in schema.carried_aliases if c.alias not in named]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
-        "name": name, "source": name if sql is None else sql,
+        "name": name, "source": name if sql is None else sql, "fields": fields,
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
         "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
@@ -448,13 +471,23 @@ def dataset_from_stage_schema(
                          *(a for a in schema.aggregations if saved is None or all(
                              s.name.casefold() != a.name.casefold() for s in saved.aggregations))],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
-        schema.restricted).with_constructed_keys([grain]).with_carried(
+        schema.restricted).with_constructed_keys([grain]).with_derived_keys(
+        [(k.fields, k.trusted) for k in derived], basis=schema.key_basis).with_carried(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
         fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
         columns=frozenset(c.name for c in schema.fields if c.hidden)).with_repeated_rows(schema.repeated)
     return _finished_stage(out, schema=schema, cte=name if sql is None else None)
+
+
+def _stage_key_sets(schema: "StageSchema", *, taken: AbstractSet[str]) -> Tuple[List[str], List[StageKey]]:
+    """``schema``'s grain and its derived keys but that grain, none over a field the stage does not show or whose name
+    a declared field takes (``taken``)."""
+    grain = list(schema.grain or [])
+    if not all(any(c.name == g for c in schema.fields) for g in grain) or taken & set(grain):
+        grain = []  # a key over fields the stage does not show, or a declared field rewrites, proves nothing
+    return grain, [k for k in schema.keys if (len(grain) != 1 or list(k.fields) != grain) and not taken & set(k.fields)]
 
 
 def _finished_stage(dataset: SlayerDataset, *, schema: "StageSchema", cte: str | None) -> SlayerDataset:
