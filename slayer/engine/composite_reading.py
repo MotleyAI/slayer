@@ -618,7 +618,9 @@ class _Reduction:
         *stages, last = dataset.source_queries
         taken = {*self.taken, copy.name, *(q.name for q in dataset.source_queries if q.name)}
         head = last.name or mint("keyed_rows", taken=taken)
-        dimensions = [{"field": qualified_reference(head, f.name), "alias": f.name} for f in dataset.output_columns]
+        # Every field reading the column of its name: each output column, and each derived field with only a filter.
+        read = [f for f in dataset.fields if f.expression is None and f.sql is None]
+        dimensions = [{"field": qualified_reference(head, f.name), "alias": f.name} for f in read]
         dimensions += [{"field": under(e, head), "alias": n} for n, e in copy.fields.items()]
         keyed = SlayerQuery.model_validate({"name": mint("keyed", taken={*taken, head}), "population": head,
                                             "dimensions": dimensions, "distinct_dimension_values": False})

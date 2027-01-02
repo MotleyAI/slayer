@@ -22,6 +22,8 @@ SETTINGS: Dict[str, _Spec] = {
     "variables": (_MAP, "variables"), "population_inferred": (_FLAG, "population_inferred"),
     "native_names": (_FLAG, "native_names"),
 }
+#: Accepted without effect until 3.0.
+DEPRECATED_SETTING = "native_names"
 #: The settings a connection may default: all but ``name`` and ``ontology``, which name or address one statement.
 SESSION_SETTINGS: Tuple[str, ...] = tuple(k for k in SETTINGS if k not in ("name", "ontology"))
 #: A flag's words, as Postgres reads a boolean setting.
@@ -69,24 +71,25 @@ _TYPE_NAMES = {str: "a string", bool: "TRUE or FALSE", dict: "a map (k = v, …)
 
 
 def read_settings(options: Optional[SqlOptions], *, top: bool) -> Tuple[Dict[str, Any], bool]:
-    """A query's trailing settings as native fields, and whether it reads names natively."""
+    """A query's trailing settings as native fields, and whether it carries the deprecated ``native_names``, which
+    sets none."""
     settings = read_options(options, keys=SETTINGS, owner="the query's settings")
     if "name" in settings and not top:
         raise SlayerSqlOptionError(key="name", owner="a CTE's settings", reason="is not a key here; a CTE's name is "
                                                                                 "its stage's name")
-    native = bool(settings.pop("native_names", False))
-    if "ontology" in settings and not native:
-        raise SlayerSqlOptionError(key="ontology", owner="the query's settings",
-                                   reason="is read only with native_names = TRUE: a concept query names concepts, "
-                                          "which SQL scoping does not see")
-    return settings, native
+    return settings, settings.pop(DEPRECATED_SETTING, None) is not None
+
+
+def deprecated_setting(warning: Any) -> bool:
+    """Whether ``warning`` is the deprecation of the setting ``native_names``."""
+    return getattr(warning, "kind", None) == "deprecated_input" and DEPRECATED_SETTING in str(getattr(warning, "old", ""))
 
 
 def session_option(key: str, text: str) -> SqlOption:
     """Setting ``key``'s default given as ``text``, as a statement's ``WITH (…)`` would carry it: a flag read as
     Postgres reads a boolean, ``variables`` as the body of ``variables = (…)``; refused naming the settings taken."""
     owner = "the connection's settings"
-    taken = f"a connection takes {', '.join(f'slayer.{k}' for k in SESSION_SETTINGS)}"
+    taken = f"a connection takes {', '.join(f'slayer.{k}' for k in SESSION_SETTINGS if k != DEPRECATED_SETTING)}"
     if key not in SESSION_SETTINGS:
         raise SlayerSqlOptionError(key=f"slayer.{key}", owner=owner, reason=f"is not a setting here; {taken}")
     types = SETTINGS[key][0]

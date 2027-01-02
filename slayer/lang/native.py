@@ -43,8 +43,6 @@ class Native(BaseModel):
     extensions: List[Dict[str, Any]] = []
     relationships: List[Dict[str, Any]] = []
     settings: Dict[str, Any] = {}
-    #: Read as a native query reads it (``native_names``): its placeholders bind as a native query's do.
-    native_names: bool = False
     #: The statement part behind each entry, as written; a filter's by its native text; each order entry's.
     written: List[WrittenPart] = []
     conditions: Dict[str, str] = {}

@@ -19,6 +19,7 @@ from slayer.core.models import DatasetField, SlayerDataset, is_key_set_unique
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.engine.stage_ordering import USER_STAGE_PREFIX
+from tests._slayer_sql_harvest import harvesting_now
 from tests._dev2219_fixtures import DS, ext, m, orders, q, rel, relationship_to, shop, with_datasets
 from tests._raw_row_keys_fixtures import keys_engine
 
@@ -171,13 +172,15 @@ def readings(monkeypatch: pytest.MonkeyPatch) -> _Readings:
 
     def spy_view(query: SlayerQuery, **kw: Any) -> dict[str, SlayerDataset]:
         found = view(query, **kw)
-        out.inference.append(dict(found))
+        if not harvesting_now():
+            out.inference.append(dict(found))
         return found
 
     def spy_apply(*, query: SlayerQuery, bundle: Any) -> Any:
         found = apply(query=query, bundle=bundle)
         datasets = [*([found.population] if found.population is not None else []), *found.referenced_datasets]
-        out.binding.append((found.population, {d.name: d for d in datasets}))
+        if not harvesting_now():
+            out.binding.append((found.population, {d.name: d for d in datasets}))
         return found
 
     monkeypatch.setattr(inference_module, "_extended_view", spy_view)
