@@ -49,7 +49,6 @@ from tests._conditioned_fixtures import (
     interval_test,
     later_returns,
     orders_dataset,
-    plan_history_dataset,
     q,
     refusal,
     rel,
@@ -58,6 +57,22 @@ from tests._conditioned_fixtures import (
     rows,
     tier_at_sale,
     tier_history_dataset,
+)
+from tests._point_fixtures import (
+    CUR_REORDERED,
+    LEVEL_ROWS,
+    PERIOD_TIERS,
+    PERIODS,
+    STEP_FEES,
+    STEP_KEY,
+    STEP_ROWS,
+    STEP_TIERS,
+    k_stage,
+    over_k,
+    per_step,
+    point_engine,
+    step,
+    step_queries,
 )
 
 POSTGRES_TEST = interval_test("order_date", via="tier_at_sale").replace("order_date", "orders.order_date")
@@ -189,15 +204,6 @@ class TestWhatAConditionReads:
         text = refusal(raised.value)
         assert "tier_at_sale" in text, text
         assert "POSTGRES" in text.upper(), text
-
-    async def test_as_of_with_an_argument_is_refused(self, tmp_path) -> None:
-        storage = YAMLStorage(base_dir=str(tmp_path))
-        await storage.save_dataset(plan_history_dataset(relationships=[]))
-        dataset = plan_history_dataset(relationships=[rel(
-                "plans", pairs=[("plan_id", "plan_id")], name="plan", condition="as_of(1) >= plan.valid_from")])
-        with pytest.raises(ValueError) as raised:
-            await storage.save_dataset(dataset)
-        assert "plan" in refusal(raised.value), refusal(raised.value)
 
     async def test_a_library_function_in_a_condition_lowers_on_each_database(self, backend: str) -> None:
         named = rel("accounts", pairs=[("account_id", "id")], name="active_account",
@@ -501,6 +507,57 @@ class TestPositions:
             resp = await eng.execute(q(dimensions=["orders.id"], metrics=[
                 {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))
         assert by(resp, "orders.id", "versions") == {1.0: 1.0, 2.0: 1.0, 3.0: 1.0, 5.0: 1.0}
+
+
+# --------------------------------------------------------------------------- #
+# Points: bounds and instants of several values (semantics 3.5.1 to 3.5.4)
+# --------------------------------------------------------------------------- #
+TIED_LEVEL_ROWS = [*LEVEL_ROWS, ("A", 1, "2026-03-01", 2, "P", "platinum")]
+
+
+class TestPoints:
+    async def test_the_level_in_effect_at_a_step(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            resp = await eng.execute(step_queries("k.cur.tier"))
+        assert per_step(resp, "k.cur.tier") == STEP_TIERS
+
+    async def test_operands_and_branches_in_another_order_relate_the_same_rows(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            resp = await eng.execute(step_queries("k.cur.tier", condition=CUR_REORDERED))
+        assert per_step(resp, "k.cur.tier") == STEP_TIERS
+
+    async def test_an_instant_holding_a_null_value_joins_no_row(self, backend: str) -> None:
+        unplaced = [("A", 1, "2026-03-03", None), ("A", 1, "2026-03-01", None), ("A", 1, None, 1)]
+        async with point_engine(backend, step_rows=[*STEP_ROWS, *unplaced]) as eng:
+            resp = await eng.execute(step_queries("k.cur.tier"))
+        assert per_step(resp, "k.cur.tier") == {
+            **STEP_TIERS, step("2026-03-03", None): None, step("2026-03-01", None): None, ("A", None, 1.0): None}
+
+    async def test_a_date_ranged_table_after_a_hop_on_date_and_sequence(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            resp = await eng.execute(step_queries("k.cur.at.fee"))
+        assert per_step(resp, "k.cur.at.fee") == STEP_FEES
+
+    async def test_a_date_against_a_date_and_sequence_range_key(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            resp = await eng.execute(q(population="periods", distinct_dimension_values=False,
+                                       dimensions=["periods.last_day", "periods.level_at.tier"]))
+        assert by(resp, "periods.last_day", "periods.level_at.tier") == PERIOD_TIERS
+
+    async def test_a_point_hop_on_an_as_of_key_counts_each_step_once(self, backend: str) -> None:
+        steps = {"metric": "count(k.*)", "alias": "n"}
+        async with point_engine(backend, level_rows=TIED_LEVEL_ROWS) as eng:
+            by_tier = await eng.execute([k_stage(), over_k(dimensions=["k.cur.tier"], metrics=[steps])])
+            per = await eng.execute([k_stage(), over_k(dimensions=[*STEP_KEY], metrics=[
+                {"metric": "count(k.cur.*)", "alias": "levels"}])])
+        assert sum(r["n"] for r in by_tier.data) == len(STEP_ROWS)
+        assert all(r["levels"] <= 1 for r in per.data), per.data
+
+    async def test_a_shorter_instant_on_an_as_of_key_counts_each_period_once(self, backend: str) -> None:
+        async with point_engine(backend, level_rows=TIED_LEVEL_ROWS) as eng:
+            resp = await eng.execute(q(dimensions=["periods.level_at.tier"],
+                                       metrics=[{"metric": "count(periods.*)", "alias": "n"}]))
+        assert sum(r["n"] for r in resp.data) == len(PERIODS.rows)
 
 
 @contextlib.asynccontextmanager

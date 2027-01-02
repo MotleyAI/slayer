@@ -777,20 +777,20 @@ def _bind(
         return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
                                    metric_ctx=metric_ctx)
     if isinstance(parsed, AsOf):
-        return _bind_as_of()
+        return _bind_as_of(parsed)
     _refuse_partition_marker(parsed)
     raise ValueError(
         f"Unsupported ParsedExpr node: {type(parsed).__name__}"
     )
 
 
-def _bind_as_of() -> AsOfKey:
-    """``as_of()``: the instant a join path carries, bound only in a relationship's condition."""
+def _bind_as_of(parsed: AsOf) -> AsOfKey:
+    """``as_of(n)``: a value of the instant a join path carries, bound only in a relationship's condition."""
     if not in_condition_binding():
         raise AsOfOutsideConditionError(
             summary="as_of() reads the instant a join path carries, and is valid only in a relationship's condition",
             suggestion="read a field of the row, or declare the relationship's condition with as_of()")
-    return AsOfKey()
+    return AsOfKey(index=parsed.position)
 
 
 def _refuse_partition_marker(parsed: ParsedExpr) -> None:

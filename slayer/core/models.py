@@ -1673,7 +1673,7 @@ class DatasetRelationship(DatasetPart):
     _lost_name: str | None = PrivateAttr(default=None)
     # Runtime-only: the condition as the datasource's own SQL once resolved, or why it cannot run there.
     _native_condition: str | None = PrivateAttr(default=None)
-    _native_instant: str | None = PrivateAttr(default=None)
+    _native_instant: tuple[str, ...] | None = PrivateAttr(default=None)
     _condition_error: Exception | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
@@ -1719,8 +1719,8 @@ class DatasetRelationship(DatasetPart):
         return self._native_condition
 
     @property
-    def native_instant(self) -> str | None:
-        """An interval hop's instant as the datasource's own SQL, once resolved for it."""
+    def native_instant(self) -> tuple[str, ...] | None:
+        """An interval hop's instant, each value as the datasource's own SQL, once resolved for it."""
         return self._native_instant
 
     @property
@@ -1728,7 +1728,7 @@ class DatasetRelationship(DatasetPart):
         """Why the condition cannot run on the datasource it was resolved for."""
         return self._condition_error
 
-    def with_native_condition(self, text: str | None, *, instant: str | None = None,
+    def with_native_condition(self, text: str | None, *, instant: tuple[str, ...] | None = None,
                               error: Exception | None = None) -> "DatasetRelationship":
         out = self.model_copy()
         out._native_condition, out._native_instant, out._condition_error = text, instant, error
@@ -1852,34 +1852,47 @@ def check_range_keys(dataset: "SlayerDataset") -> None:
     """Refuse a range key of ``dataset`` naming what it may not (``RangeKeyError``)."""
     if not dataset.awaits_fields:
         for entry in dataset.range_keys:
-            _check_range_key(dataset, entry)
+            _check_range_key(dataset=dataset, entry=entry)
 
 
 def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
-    """``entry`` names declared fields, distinct bounds of one orderable type, and is no inclusive as-of key."""
+    """``entry`` names declared fields, bounds of one length whose fields are distinct, orderable and of one type per
+    position, and is no inclusive as-of key."""
     label = f"dataset {dataset.name!r}: {range_key_text(entry)}"
-    for name in (*entry.key, entry.start, entry.end):
+    for name in (*entry.key, *entry.start_fields, *entry.end_fields):
         if dataset.get_field(name) is None:
             raise RangeKeyError(summary=f"{label} names {name!r}, no field of the dataset",
                                 suggestion="name declared fields")
-    start, end = dataset.get_field(entry.start), dataset.get_field(entry.end)
-    assert start is not None and end is not None
-    if start.name == end.name:
-        raise RangeKeyError(summary=f"{label}: start and end are one field, {start.name!r}",
-                            suggestion="name the start and the end fields")
-    if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
-        raise RangeKeyError(summary=f"{label}: start {entry.start!r} ({start.datatype}) and end {entry.end!r} "
-                                    f"({end.datatype}) are of different types",
-                            suggestion="give the bounds one type")
-    unordered = next((f for f in (start, end) if not orderable(f.datatype)), None)
+    starts = [_declared_field(dataset=dataset, name=n) for n in entry.start_fields]
+    ends = [_declared_field(dataset=dataset, name=n) for n in entry.end_fields]
+    if len(starts) != len(ends):
+        raise RangeKeyError(summary=f"{label}: start has {len(starts)} field(s) and end has {len(ends)}",
+                            suggestion="give the start and the end as many fields each")
+    names = [f.name for f in (*starts, *ends)]
+    twice = next((n for n in names if names.count(n) > 1), None)
+    if twice is not None:
+        raise RangeKeyError(summary=f"{label} names {twice!r} twice among its start and end fields",
+                            suggestion="name each bound field once")
+    for start, end in zip(starts, ends):
+        if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
+            raise RangeKeyError(summary=f"{label}: start {start.name!r} ({start.datatype}) and end {end.name!r} "
+                                        f"({end.datatype}) are of different types",
+                                suggestion="give the bounds one type at each position")
+    unordered = next((f for f in (*starts, *ends) if not orderable(f.datatype)), None)
     if unordered is not None:
         raise RangeKeyError(summary=f"{label}: {unordered.name!r} is {unordered.datatype}, a type with no order",
                             suggestion="bound a range by ordered values")
     if entry.end_inclusive and dataset.as_of_key(entry):
         raise RangeKeyError(
-            summary=f"{label}: end {entry.end!r} is the next {entry.start!r} of its key, so an inclusive end would "
-                    f"hold the next row's start",
+            summary=f"{label}: its end is the next start of its key, so an inclusive end would hold the next row's "
+                    f"start",
             suggestion="drop end_inclusive")
+
+
+def _declared_field(dataset: "SlayerDataset", name: str) -> DatasetField:
+    field = dataset.get_field(name)
+    assert field is not None
+    return field
 
 
 def _check_field_metric_namespace(
@@ -2381,13 +2394,18 @@ class SlayerDataset(DatasetPart):
         return self
 
     def as_of_key(self, entry: RangeKey) -> bool:
-        """Whether ``entry``'s end is by definition the next start of the same key, comparing what each name reads."""
-        end, start = self.get_field(entry.end), self.get_field(entry.start)
+        """Whether each of ``entry``'s end fields is by definition the next start of the same key, comparing what
+        each name reads."""
+        ends = [self.get_field(n) for n in entry.end_fields]
+        starts = [self.get_field(n) for n in entry.start_fields]
         keys = [self.get_field(k) for k in entry.key]
-        if end is None or start is None or any(k is None for k in keys):
+        if len(ends) != len(starts) or any(f is None for f in (*ends, *starts, *keys)):
             return False
-        return is_as_of_end(expression=end.expression, start=_field_read(start),
-                            key=[_field_read(k) for k in keys if k is not None], reads=self._definition_read)
+        order = [_field_read(s) for s in starts if s is not None]
+        partition = [_field_read(k) for k in keys if k is not None]
+        return all(is_as_of_end(expression=end.expression, start=start, order=order, key=partition,
+                                reads=self._definition_read)
+                   for end, start in zip(ends, order) if end is not None)
 
     def _definition_read(self, node: Any) -> Optional[tuple[str, str]]:
         """What a reference in one of this dataset's field definitions reads: a bare name its source column, a name
