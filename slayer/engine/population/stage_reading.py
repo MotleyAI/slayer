@@ -25,8 +25,8 @@ from slayer.engine.zone_state import output_time_zone, zoned_datatype
 from slayer.ir.source_bundle import dataset_from_stage_schema
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 
-__all__ = ["SiblingStage", "StageNames", "StageZones", "final_stage_names", "read_stage", "sibling_stand_in",
-           "stage_names", "with_query_backed"]
+__all__ = ["SiblingStage", "StageNames", "StageZones", "final_stage_names", "named_by_backing_query", "read_stage",
+           "sibling_stand_in", "stage_names", "with_query_backed"]
 
 #: A pass-through output: ``(output, route, field)``.
 _Pass = Tuple[str, Tuple[str, ...], str]
@@ -304,6 +304,14 @@ def _passing(name: str, *, datatype: DataType, key: FieldKey, root: SlayerDatase
                       pass_through=passes)
 
 
+def _output_type(name: str, *, reading: _Reading) -> DataType:
+    """The type of output ``name``: the field it passes through's, else opaque."""
+    route = next(((r, leaf) for output, r, leaf in reading.passes if output == name), None)
+    field = None if route is None or reading.root is None else _passed_field(
+        FieldKey(path=route[0], leaf=route[1]), root=reading.root, datasets=reading.datasets)
+    return field.datatype if field is not None and field.datatype is not None else DataType.OPAQUE
+
+
 def _passed_field(key: FieldKey, *, root: SlayerDataset, datasets: Mapping[str, SlayerDataset],
                   ) -> Optional[DatasetField]:
     """The field ``key`` reads from ``root``; ``None`` when it reads none."""
@@ -425,6 +433,22 @@ def final_stage_names(
     return StageNames(entries=reading.entries, outputs=reading.outputs, grain=reading.keys)
 
 
+def named_by_backing_query(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) -> SlayerDataset:
+    """Query-backed ``dataset`` read by name as its backing query defines it: a field per output column, typed where
+    stored, beside its declared fields; as stored when its final stage does not read."""
+    if not dataset.source_queries:
+        return dataset
+    try:
+        outputs = final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs
+    except ValueError:  # its final stage does not read
+        return dataset
+    declared = dataset.declared_fields
+    taken = {f.name for f in declared}
+    stored = {f.name: f for f in dataset.output_columns}
+    named = [stored.get(n, DatasetField(name=n, datatype=None)) for n in outputs if n not in taken]
+    return dataset.model_copy(update={"fields": [*named, *declared]})
+
+
 def _read_source(stage: SiblingStage, *, datasets: Mapping[str, SlayerDataset]) -> str:
     """The datasource of the dataset ``stage``'s producer chain reads; empty when it reads none."""
     root = _root_name(stage)
@@ -434,10 +458,14 @@ def _read_source(stage: SiblingStage, *, datasets: Mapping[str, SlayerDataset]) 
 
 def _query_backed(dataset: SlayerDataset, *, stage: SiblingStage, datasets: Dict[str, SlayerDataset],
                   zones: StageZones) -> SlayerDataset:
-    """``dataset`` as its final ``stage`` defines it; as stored when that cannot be read."""
+    """``dataset`` as its final ``stage`` defines it, over its stored fields or, holding no output column, the outputs
+    its final stage shows; as stored when that cannot be read."""
+    reading = _read(stage, datasets=datasets, data_source=dataset.data_source, zones=zones)
     fields = [(f.name, f.datatype or DataType.OPAQUE) for f in dataset.fields]
-    schema = _schema(_read(stage, datasets=datasets, data_source=dataset.data_source, zones=zones),
-                     identity=dataset.name, fields=fields, zones=zones)
+    if dataset.awaits_fields and reading.failure is None:
+        taken = {name for name, _ in fields}
+        fields = [*((n, _output_type(n, reading=reading)) for n in reading.outputs if n not in taken), *fields]
+    schema = _schema(reading, identity=dataset.name, fields=fields, zones=zones)
     if schema is None:
         return dataset
     try:

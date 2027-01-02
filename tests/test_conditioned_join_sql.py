@@ -752,4 +752,4 @@ async def test_both_render_entries_read_no_omitted_as_of_end(monkeypatch: pytest
         resp = await eng.execute(q({"dimensions": ["orders.id", "orders.tier_asof.valid_to"]}), dry_run=True)
     planned, bundle = seen[-1]
     assert "ASOF" not in (resp.sql or "")
-    assert "ASOF" not in generate_from_planned(planned[-1], bundle=bundle, dialect="duckdb")
+    assert "ASOF" not in generate_from_planned(planned[-1], bundle=planned[-1].stage_bundle, dialect="duckdb")
