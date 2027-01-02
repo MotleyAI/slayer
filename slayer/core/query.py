@@ -2161,6 +2161,13 @@ class SlayerQuery(QueryInput):
     def row_filters(self) -> dict[str, tuple[str, ...]]:
         return self._row_filters
 
+    def with_statement_marks(self, source: "SlayerQuery") -> "SlayerQuery":
+        """A copy marked as ``source`` is as a SLayer SQL statement's query: how its placeholders bind, and whether its
+        column names were added."""
+        out = self.model_copy()
+        out._statement_values, out._added_names = source._statement_values, source._added_names
+        return out
+
     def with_row_filters(self, filters: Mapping[str, Sequence[str]]) -> "SlayerQuery":
         """A copy reading each dataset of ``filters`` under its row filters, beside its own."""
         out = self.model_copy()

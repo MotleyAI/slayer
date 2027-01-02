@@ -16,6 +16,7 @@ from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import with_list_children
 from slayer.core.models import (
+    authored,
     DatasetField,
     DatasetRelationship,
     SlayerDataset,
@@ -410,11 +411,13 @@ def _dataset_field_of(c: StageField) -> DatasetField:
 
 
 def _read_fields(columns: List[DatasetField], *, saved: Optional[SlayerDataset]) -> List[DatasetField]:
-    """A stage's output ``columns``, then the declared fields of ``saved``, each unresolved and in place of a column
-    of its name."""
+    """A stage's output ``columns``, each carrying what ``saved`` annotates it with, then the declared fields of
+    ``saved``, each unresolved and in place of a column of its name."""
     derived = [f.unresolved() for f in saved.declared_fields] if saved is not None else []
+    annotations = {f.name: authored(f) for f in saved.annotated_columns} if saved is not None else {}
     shadowed = {f.name for f in derived}
-    return [*(f for f in columns if f.name not in shadowed), *derived]
+    return [*(f.model_copy(update=annotations[f.name]) if f.name in annotations else f
+              for f in columns if f.name not in shadowed), *derived]
 
 
 def dataset_from_stage_schema(
