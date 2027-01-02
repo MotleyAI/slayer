@@ -188,7 +188,8 @@ async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalo
     results = {n.casefold(): t for n, t in reversed(declared) if named is not None and n.casefold() not in columns
                and not _reads_name(t, parts=(named, n))}
     for _ in range(len(names) + len(results)):  # a declaration reading another is written out through it
-        reading = _Reading(names=names, hidden=hidden, own=own, population=named, results=results)
+        reading = _Reading(names=names, hidden=hidden, own=own, population=named, results=results,
+                           spellings=spellings)
         names = {n: reading.written_out(t, own=n, entry=True) for n, t in names.items()}
         results = {n: reading.written_out(t, own=n, entry=True) for n, t in results.items()}
     return _Reading(names=names, hidden=hidden, columns=qualified, own=own, population=named, results=results,

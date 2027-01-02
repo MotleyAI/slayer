@@ -228,6 +228,8 @@ QUERY_WORD_QUERIES: dict[str, dict[str, Any]] = {
     "a filter in another case": {"population": "My Orders", "dimensions": ["order_id"], "filters": ["SeLeCt = 'k1'"]},
     "a fill's values in another case": {"population": "My Orders", "dimensions": ["fill(order_id, SELECT)"],
                                         "metrics": ["count(*)"]},
+    "a derived name read in another case": {"population": "My Orders", "dimensions": ["order_id"],
+                                            "metrics": ["count(SeLeCt)"], "filters": ["select_count > 0"]},
 }
 
 
