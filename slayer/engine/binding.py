@@ -1770,11 +1770,18 @@ def _broken_chain_error(
     left = _walk_prefix(host=host, via=via, hop_path=hop_path, k=miss.index, datasets_by_name=datasets_by_name,
                         quoted=quoted, judge_revisits=judge_revisits)
     assert left is not None  # the walk reached the failing hop
+    root, chain = host.spelling, full
+    if host.joined_aliases and miss.index >= 1:
+        # A path past an alias starts at the alias, as the query wrote it.
+        first = _walk_prefix(host=host, via=via, hop_path=hop_path, k=1, datasets_by_name=datasets_by_name,
+                             quoted=quoted, judge_revisits=judge_revisits)
+        if first is not None and first[0].alias_key is not None:
+            root, chain = first[0].spelling, full[1:]
     return UnresolvableDimensionRelationshipError(
         reference=".".join(parts),
-        root_dataset=host.spelling,
+        root_dataset=root,
         reason=(
-            f"'{'.'.join(map(display_token, full))}' is not a valid relationship chain: hop "
+            f"'{'.'.join(map(display_token, chain))}' is not a valid relationship chain: hop "
             f"{display_token(miss.token)!r} does not resolve from dataset "
             f"{left[0].spelling!r}, whose fields are {[c.name for c in left[0].fields]}."
         ),

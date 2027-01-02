@@ -145,7 +145,18 @@ def suite_datasets(*, data_source: str, prefix: str = "") -> list[SlayerDataset]
         (steps_dataset(), "steps"),
         (price_dataset(), "price"),
     ]
-    return [_homed(m, data_source=data_source, prefix=prefix, table=t) for m, t in models]
+    history = tier_history_dataset(relationships=[])
+    # Stored with its fields: a save refuses a condition reading a dataset that declares none.
+    tier_qb = SlayerDataset.model_validate({"name": "tier_qb", "data_source": data_source, "fields": history.fields,
+                                            "source_queries": [{"population": "tier_history", "dimensions": [
+                                                f"tier_history.{f.name}" for f in history.fields]}]})
+    hop = [("customer_id", "customer_id")]
+    qb_orders = orders_dataset([rel("tier_qb", pairs=hop, name="tier"),
+                                rel("tier_qb", pairs=hop, name="tier_at_sale",
+                                    condition=interval_test("order_date", via="tier_at_sale"))])
+    return [*(_homed(m, data_source=data_source, prefix=prefix, table=t) for m, t in models), tier_qb,
+            _homed(qb_orders.model_copy(update={"name": "qb_orders"}), data_source=data_source, prefix=prefix,
+                   table="orders")]
 
 
 def _q(dataset: str, dimension: str, **extra: Any) -> SlayerQuery:
@@ -166,6 +177,24 @@ async def check_tiers(engine: SlayerQueryEngine) -> None:
     zoned = await engine.execute(_q("orders", "tier_now.tier", time_zone="Asia/Tokyo"))
     assert by(zoned, "orders.tier_now.tier") == TIER_NOW_REVENUE
     assert "CURRENT_DATE" not in (zoned.sql or "").upper()
+
+
+#: ``qb_orders o`` joined one-to-one to ``orders p``; ``o``'s ``tier`` and ``tier_at_sale`` reach query-backed ``tier_qb``.
+QB_JOINED = {"dataset": "qb_orders", "alias": "o",
+             "joins": [{"type": "left", "dataset": "orders", "alias": "p", "on": "o.id = p.id"}]}
+
+
+async def check_query_backed_hop(engine: SlayerQueryEngine) -> None:
+    """A joined alias's hop into a query-backed dataset: a dimension, a filter and an interval relationship (spec:
+    queries/joined-relations › A path from an alias into a query-backed dataset)."""
+    async def revenue(dimension: str, **extra: Any) -> dict[Any, Any]:
+        query = {"population": QB_JOINED, "dimensions": [dimension],
+                 "metrics": [{"metric": "sum(o.amount)", "alias": "revenue"}], **extra}
+        return by(await engine.execute(SlayerQuery.model_validate(query)), dimension)
+
+    assert await revenue("o.tier.tier") == {"bronze": 90.0, "gold": 600.0, "silver": 600.0, None: 60.0}
+    assert await revenue("p.customer_id", filters=["o.tier.tier = 'gold'"]) == {7.0: 600.0}
+    assert await revenue("o.tier_at_sale.tier") == TIER_AT_SALE_REVENUE
 
 
 async def check_boundary(engine: SlayerQueryEngine) -> None:
