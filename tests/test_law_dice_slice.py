@@ -19,6 +19,7 @@ from tests._dev1841_fixtures import (
     q,
     rows_by,
 )
+from tests._dev2618_fixtures import BACKENDS, plans_query, subscription_engine
 from slayer.core.query import QueryMetric
 
 #: metric root spans local field, star-count, deep hop, and percentile family.
@@ -72,3 +73,19 @@ async def test_holds_by_default(exec_backend, measure_key, dim, value):
 
     sliced_cell = rows_by(sliced, f"orders.{dim}")[(value,)]["m"]
     assert float(filtered.data[0]["m"]) == pytest.approx(float(sliced_cell))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("plans", ["statuses.subscriptions.plans", "subscriptions.plans"])
+@pytest.mark.parametrize("product", ["core", "addon"])
+@pytest.mark.parametrize("mode", [{}, {"to_many_handling": "error"}], ids=["default", "error"])
+async def test_holds_across_a_shared_prefix_that_fans_backwards(backend: str, plans: str, product: str,
+                                                                mode: dict[str, str]) -> None:
+    """The metric's home lies three hops out, past the dimension's dataset; one core plan has no status row."""
+    dim = f"{plans}.product"
+    async with subscription_engine(backend) as engine:
+        filtered = await engine.execute(plans_query(plans, filters=[f"{dim} = '{product}'"], **mode))
+        sliced = await engine.execute(plans_query(plans, dimensions=[dim], **mode))
+    cell = next(r for r in sliced.data if r[dim] == product)
+    for metric in ("cancelled", "value"):
+        assert float(filtered.data[0][metric]) == pytest.approx(float(cell[metric])), metric
