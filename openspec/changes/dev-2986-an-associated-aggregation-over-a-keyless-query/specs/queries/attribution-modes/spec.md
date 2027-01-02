@@ -10,7 +10,8 @@ dataset or a stage SHALL therefore return the same values whichever way the quer
 forwards or backwards over a relationship — and the values the same aggregation returns over a table holding the same
 rows.
 
-Every scenario below SHALL be executed on DuckDB and on SQLite. The seed: `customers(id, name)` holds 7 Ann, 8 Bob,
+Every scenario below SHALL be executed on DuckDB and on SQLite, except "A parent with an empty list", executed on
+DuckDB alone (SQLite has no lists). The seed: `customers(id, name)` holds 7 Ann, 8 Bob,
 9 Cy; `orders(id, customer_id, account_id)` holds orders 1–3 of customer 7 (accounts 1, 1, 2), 4–5 of customer 8
 (accounts 2, 3) and 6 of customer 9 (account 3); `tier_history(customer_id, tier, valid_from, valid_to)`, keyed
 `(customer_id, valid_from)`, holds `(7, silver, 2023-01-01, 2025-01-01)`, `(7, gold, 2025-01-01, NULL)` and

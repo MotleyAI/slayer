@@ -1,18 +1,18 @@
 ## 1. Tests
 
-- [ ] 1.1 Add `tests/test_association_row_identity.py`: one test per scenario of `queries/attribution-modes` › An
+- [x] 1.1 Add `tests/test_association_row_identity.py`: one test per scenario of `queries/attribution-modes` › An
   association counts every row of its home, by executed values on DuckDB and SQLite over the seed of
   `tests/_conditioned_fixtures.py` (`engine`, `all_datasets`, `orders_dataset`, `rel`, `q`); `tier_qb` and `end_qb` are
   `SlayerDataset`s with `source_queries`, a sibling stage a first query in the list. Verify each fails on `main` except
   the regression guards (alias operands, windowed, keyless table, empty list), which pass.
-- [ ] 1.2 The sibling stage is reached as `orders.customer.s` (the stage inherits `tier_history`'s `holder` edge to
+- [x] 1.2 The sibling stage is reached as `orders.customer.s` (the stage inherits `tier_history`'s `holder` edge to
   `customers`); `orders.customer.tier_history` is not a writable route for the table twin, so compare the sibling
   scenario with its stated values. Verify the test returns 1, 1, 0 on `main`.
-- [ ] 1.3 The single-field scenario asserts the values and that the emitted SQL numbers no rows (no `ROW_NUMBER`);
+- [x] 1.3 The single-field scenario asserts the values and that the emitted SQL numbers no rows (no `ROW_NUMBER`);
   verify it fails on `main` on the numbering.
-- [ ] 1.4 The alias-hop scenario is `xfail(strict=True, raises=UnresolvableDimensionRelationshipError)` with the
+- [x] 1.4 The alias-hop scenario is `xfail(strict=True, raises=UnresolvableDimensionRelationshipError)` with the
   forward pointer to DEV-2985 in its reason; verify it xfails.
-- [ ] 1.5 The empty-list scenario reuses the contractors seed of `tests/test_dev2367_list_elements_across_joins.py`;
+- [x] 1.5 The empty-list scenario reuses the contractors seed of `tests/test_dev2367_list_elements_across_joins.py`;
   verify it passes on `main`.
 
 ## 2. Implementation
