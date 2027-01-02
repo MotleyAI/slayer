@@ -93,6 +93,8 @@ set-query exception and the `mcp/flavours` fallback.
 15. **A bare name spelled SELECT or WITH prints double-quoted**, in every text the printer writes, as a statement
     writes any keyword name; parentheses cannot save it, since a ( before it opens a query. Found while implementing.
     `(user)`
+16. **An order key the printer qualifies writes its population's name as a statement writes any name**,
+    double-quoted when it needs quotes. Found while implementing. `(user)`
 
 ## Risks / Trade-offs
 

@@ -51,6 +51,10 @@ not hold SHALL be compared as its JSON form reloaded.
 - **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.comm)", "alias": "sal"}], "order": [{"field": "sal", "direction": "desc"}]}` is printed and converted back
 - **THEN** the converted query's generated SQL equals the original's, and running both returns the same rows in the same order
 
+#### Scenario: An order key over a population whose name needs quotes
+- **WHEN** `{"population": "My Orders", "dimensions": [k], "order": [{"field": k, "direction": "desc"}]}` is printed with its catalog and converted back, for `k` each of `order_id` and `select`
+- **THEN** the statement orders by `"My Orders".order_id` and `"My Orders".select`, and each converted query's generated SQL equals its original's
+
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
 - **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a

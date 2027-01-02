@@ -21,3 +21,4 @@
 - [x] 3.3 `slayer/lang/printer.py`: delete `_fill_field` and its refusal; a fill's `V` prints for every `V` and is among the texts the printer analyses and rewrites
 - [x] 3.4 Run the affected tests (`la-affected-tests --base main`, plus the printer, round-trip, group-fill, PER and filled-dimension tests), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`; fix until green
 - [x] 3.5 core.syntax query_words_quoted, applied by the printer to every text it writes; golden "a bare with is quoted" aligned
+- [x] 3.6 The printer's qualified order key quotes the population name; round trips over "My Orders" by order_id and select
