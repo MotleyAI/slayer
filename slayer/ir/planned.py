@@ -482,9 +482,8 @@ class AssociationProducerKernel(BaseModel):
     level 2 aggregates over the picked rows per grain. ``entity_keys`` are the
     root's unique-key fields in the producer's coordinates.
 
-    ``null_safe`` keeps NULL entity cells as distinct cells instead of
-    excluding them — a re-aggregation's entity is an inner-grain cell whose NULL
-    component is its own cell (null-safe second-order aggregation).
+    ``null_safe`` marks a re-aggregation: its entity is an inner-grain cell, a NULL
+    component being its own cell.
 
     ``picked_params`` are the aggregation parameters the grain
     determines, each picked once per level-1 cell alongside the aggregate's own

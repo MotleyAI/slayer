@@ -3464,15 +3464,14 @@ def _host_coordinates(key: ValueKey, *, target_path: KeyPath, root: SlayerDatase
 
 
 def _identity_keys(root: SlayerDataset, *, bundle: ResolvedSourceBundle) -> List[ValueKey]:
-    """What tells ``root``'s rows apart, in its coordinates: its primary key, else its per-query row number (a grain
-    key can be NULL); a list child's, its parent row's (over the back hop) and the element's position (design D2/D3)."""
+    """What tells ``root``'s rows apart, in its coordinates: its row identity, else its per-query row number; a list
+    child's, its parent row's (over the back hop) and the element's position."""
     if root.list_of is None:
         owner, path, position = root, (), []
     else:
         owner, path = bundle.datasets_by_name[root.list_of[0]], (root.list_of[1],)
         position = [FieldKey(leaf=LIST_POSITION)]
-    # A standalone UNIQUE constraint can allow NULLs, which cannot identify individual rows.
-    keys = [field_default_key(path=path, leaf=col, base=owner) for col in owner.primary_key]
+    keys = [field_default_key(path=path, leaf=col, base=owner) for col in owner.row_identity_key]
     return [*(keys or [FieldKey(path=path, leaf=row_identity_field(owner))]), *position]
 
 
