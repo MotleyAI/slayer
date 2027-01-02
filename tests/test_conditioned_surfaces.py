@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.core.range_keys import RangeKey
 from slayer.graphql.catalog import BuiltSchema, Hop
 from slayer.search.render import render_dataset_text
 from slayer.storage.base import StorageBackend
@@ -29,6 +31,7 @@ from tests._conditioned_fixtures import (
 )
 from tests._conditioned_surface_fixtures import tier_history_plain
 from tests._dataset_access_fixtures import mcp_text
+from tests._point_fixtures import POINT_KEY, levels_dataset, point_engine, spans_dataset
 
 RANGE_KEY = {"key": ["customer_id"], "start": "valid_from", "end": "valid_to"}
 #: The upper test at or before an exclusive end: no interval hop.
@@ -82,9 +85,25 @@ async def test_inspect_shows_the_range_key() -> None:
     assert [{k: key[k] for k in ("key", "start", "end")} for key in as_json["range_keys"]] == [RANGE_KEY]
 
 
+async def test_inspect_shows_both_bounds_of_a_point_range_key_as_lists() -> None:
+    async with point_engine("duckdb") as eng:
+        text = await inspected(eng.storage, "levels")
+        as_json = json.loads(await inspected(eng.storage, "levels", fmt="json"))
+    [row] = [line for line in text.splitlines() if "next_seq" in line and "range" in line.lower()]
+    assert all(re.search(rf"\b{name}\b", row) for name in ("account", "line", "date", "seq", "next_date")), row
+    assert [{k: key[k] for k in ("key", "start", "end")} for key in as_json["range_keys"]] == [POINT_KEY]
+
+
 # --------------------------------------------------------------------------- #
 # Search text
 # --------------------------------------------------------------------------- #
+def test_search_text_holds_every_field_of_a_point_range_key() -> None:
+    [row] = [line for line in render_dataset_text(dataset=levels_dataset(relationships=[])).splitlines()
+             if "range" in line.lower()]
+    assert all(re.search(rf"\b{name}\b", row) for name in ("date", "seq", "next_date", "next_seq")), row
+
+
+
 def test_search_text_holds_the_condition_and_the_range_key() -> None:
     orders = render_dataset_text(dataset=orders_dataset(relationships=[tier_at_sale()]))
     assert TIER_AT_SALE in orders, orders
@@ -139,6 +158,50 @@ async def test_mcp_create_dataset_accepts_a_range_key() -> None:
         saved = await eng.storage.get_dataset("tier_history", data_source=DS)
     assert saved is not None, reply
     assert stored_range_keys(saved) == [RANGE_KEY]
+
+
+SPAN_FIELDS = [{"name": "k", "datatype": "Integer"}, {"name": "d", "datatype": "Date"},
+               {"name": "s", "datatype": "Integer"}, {"name": "e", "datatype": "Date"},
+               {"name": "es", "datatype": "Integer"}]
+SPAN_KEY = {"key": ["k"], "start": ["d", "s"], "end": ["e", "es"]}
+
+
+async def test_mcp_create_and_edit_dataset_accept_list_bounds() -> None:
+    async with engine("duckdb", []) as eng:
+        created = await mcp_text(eng.storage, "create_dataset", name="spans", source="spans", data_source=DS,
+                                 fields=SPAN_FIELDS, range_keys=[SPAN_KEY])
+        saved = await eng.storage.get_dataset("spans", data_source=DS)
+        edited = await mcp_text(eng.storage, "edit_dataset", dataset_name="spans", data_source=DS,
+                                range_keys=[{**SPAN_KEY, "contiguous": True}])
+        resaved = await eng.storage.get_dataset("spans", data_source=DS)
+    assert saved is not None, created
+    assert stored_range_keys(saved) == [SPAN_KEY], created
+    assert resaved is not None, edited
+    assert [(k.start, k.end, k.contiguous) for k in resaved.range_keys] == [(["d", "s"], ["e", "es"], True)], edited
+
+
+async def test_rest_and_the_cli_accept_list_bounds(tmp_path: Path) -> None:
+    body = _rest_body(spans_dataset())
+    definition = tmp_path / "spans.yaml"
+    definition.write_text(yaml.safe_dump(body), encoding="utf-8")
+    async with engine("duckdb", []) as eng:
+        created = TestClient(create_app(storage=eng.storage)).post("/datasets", json=body)
+        over_rest = await eng.storage.get_dataset("spans", data_source=DS)
+        recreated = _cli(eng, "datasets", "create", str(definition))
+        shown = _cli(eng, "datasets", "show", "spans")
+    assert created.status_code == 200, created.text
+    assert over_rest is not None
+    assert stored_range_keys(over_rest) == [SPAN_KEY]
+    assert recreated.returncode == 0, recreated.stderr
+    assert [{k: key[k] for k in ("key", "start", "end")}
+            for key in yaml.safe_load(shown.stdout)["range_keys"]] == [SPAN_KEY]
+
+
+def test_the_schema_of_a_bound_takes_a_name_or_a_list_of_names() -> None:
+    schema = RangeKey.model_json_schema()["properties"]
+    for bound in ("start", "end"):
+        kinds = {alternative.get("type") for alternative in schema[bound]["anyOf"]}
+        assert kinds == {"string", "array"}, schema[bound]
 
 
 async def test_mcp_edit_dataset_sets_a_range_key() -> None:
