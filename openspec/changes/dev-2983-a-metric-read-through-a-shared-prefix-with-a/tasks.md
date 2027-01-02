@@ -20,10 +20,8 @@
 
 - [x] 2.1 `slayer/engine/population/home_reading.py`: `_back_then_forward` cancels the whole shared prefix; remove
   `_back_to_one` and the `provably_to_one` import; the docstring states the rule. Verify: tasks 1.1–1.4 pass.
-- [x] 2.2 `docs/concepts/time.md`, "Leave out the current period": the range becomes
-  `["last 6 months", "this month"]` and the sentence above says a range ending `this month` includes the current
-  month (design decision 3). Verify: `tests/test_doc_examples_without_population.py` and `tests/test_docs_guards.py`
-  pass.
+- [x] 2.2 ~~`docs/concepts/time.md` example~~ — fixed on `main` (15c0f36eb); the merge takes main's version.
+  Verify: `tests/test_doc_examples_without_population.py` and `tests/test_docs_guards.py` pass.
 - [x] 2.3 Run the issue's repro script (in the issue body): case B gives addon −40 / core −60 with no `associated`
   warning. Verify by its printed output.
 

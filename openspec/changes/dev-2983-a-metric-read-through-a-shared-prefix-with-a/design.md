@@ -51,9 +51,9 @@ expected values under all three roots; the full non-integration suite (99,936 pa
    `_home_filters`, the Principle 1 clause, and the acceptance line that the pinned test stays green. (user)
 2. **Align `test_filter_sharing_the_named_edge_prefix_binds_to_the_chain`**: expected `rp` 100.0 → 300.0, comment
    reworded to say each region counts once when one of its customers is gold (Alice in North, Cara in South). (user)
-3. **Fix the `docs/concepts/time.md` `whole_periods_only` example in this change.** It asks for `this year` by month,
-   which has no whole month in January, so `tests/test_doc_examples_without_population.py` fails on `main`. Options
-   weighed: fix here, a separate issue, leave it. Taken: fix here, range `["last 6 months", "this month"]`. (user)
+3. **The `docs/concepts/time.md` `whole_periods_only` example is left to `main`.** It asked for `this year` by month,
+   which has no whole month in January, so `tests/test_doc_examples_without_population.py` failed on `main`; `main`
+   fixed it independently (range `["last 3 months", "this month"]`) and the merge takes that version. (user)
 4. **No new notice for results that change against 2.7.0.** `read_path_changed` already announces the newly cancelled
    reads (it compares against the full back-read or the home's own route); computing a second "former path" would
    keep the truncation alive. (default)

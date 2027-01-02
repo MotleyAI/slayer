@@ -18,8 +18,6 @@ and Law 5, and contradicts `docs/concepts/cross-dataset-queries.md`.
   queries that filter through a fanning shared prefix short of the home: `sum(orders.billing_customer.regions.pop)`
   filtered `orders.billing_customer.tier = 'gold'` now counts the region of a gold customer billed for no order.
 - The `read_path_changed` notice is unchanged and announces the reads that change.
-- The `whole_periods_only` example in `docs/concepts/time.md` gets a range that returns rows in every month of the
-  year (it returns none in January, failing `tests/test_doc_examples_without_population.py` on `main`).
 
 ## Capabilities
 
@@ -37,5 +35,4 @@ None.
 - `slayer/engine/population/home_reading.py` (`_back_then_forward`; `_back_to_one` removed).
 - `tests/test_dev2618_source_anchor_reads.py`, `tests/test_law_dice_slice.py`, `tests/test_measures_past_an_alias.py`,
   `tests/test_dev1853_pushdown.py` (one pinned value aligned, approved).
-- `docs/concepts/time.md` (one example).
 - No arc42, model or API change. Unblocks DEV-2971.
