@@ -359,6 +359,39 @@ async def test_a_valid_condition_into_a_target_stored_with_no_fields_saves(door:
     assert [r["revenue"] for r in resp.data] == [410.0]
 
 
+async def _own_column_rows(door: str, *, fields: list[DatasetField]) -> Any:
+    dataset = acc_qb(fields=fields, relationships=[
+        rel("accounts", pairs=[("id", "id")], condition="acc_qb.is_active = true", name="acct")])
+    async with engine("duckdb") as eng:
+        await _save(eng, dataset, door=door)
+        resp = await eng.execute(q(population="acc_qb", dimensions=["acc_qb.acct.id"],
+                                   metrics=[{"metric": "count(*)", "alias": "n"}]))
+    return by(resp, "acc_qb.acct.id", "n")
+
+
+@pytest.mark.parametrize("fields", [[], [DatasetField(name="id", datatype=DataType.INTEGER)]],
+                         ids=["no_fields", "lagging"])
+async def test_a_query_backed_datasets_condition_reading_its_own_columns(fields: list[DatasetField]) -> None:
+    assert await _own_column_rows("storage", fields=fields) == await _own_column_rows("engine", fields=[])
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_a_key_into_a_target_whose_stored_columns_lag_saves(door: str) -> None:
+    async with engine("duckdb") as eng:
+        await eng.storage.save_dataset(acc_qb(fields=[DatasetField(name="is_active", datatype=DataType.BOOLEAN)]))
+        await _save(eng, orders_dataset(relationships=[active_account("acc_qb")]), door=door)
+        resp = await eng.execute(q(metrics=[REVENUE], filters=["orders.active_account.id is not null"]))
+    assert [r["revenue"] for r in resp.data] == [410.0]
+
+
+async def test_a_range_key_over_a_column_its_stored_columns_lack_saves() -> None:
+    async with engine("duckdb") as eng:
+        await eng.storage.save_dataset(tier_qb(fields=[DatasetField(name="tier", datatype=DataType.STRING)]))
+        stored = await eng.storage.get_dataset("tier_qb", data_source=DS)
+    assert stored is not None
+    assert [e.key for e in stored.range_keys] == [["customer_id"]]
+
+
 @pytest.mark.parametrize("door", DOORS)
 async def test_the_save_checks_run_no_sql(door: str, monkeypatch: pytest.MonkeyPatch) -> None:
     async with engine("duckdb") as eng:

@@ -5333,8 +5333,7 @@ def _validate_relationship_keys(
         target = loaded.get(relationship.to)
         if target is None:
             continue
-        if target.awaits_fields:
-            target = named_by_backing_query(target, datasets=peers)
+        target = named_by_backing_query(target, datasets=peers)
         for _, key in relationship.column_pairs:
             err = relationship_key_error(dataset=dataset.name, target=relationship.to, key=key,
                                  side=target.name, fields=target.fields)

@@ -434,8 +434,8 @@ def final_stage_names(
 
 
 def named_by_backing_query(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) -> SlayerDataset:
-    """Query-backed ``dataset`` read by name as its backing query defines it: an untyped field per output column beside
-    its declared fields; as stored when its final stage does not read."""
+    """Query-backed ``dataset`` read by name as its backing query defines it: a field per output column, typed where
+    stored, beside its declared fields; as stored when its final stage does not read."""
     if not dataset.source_queries:
         return dataset
     try:
@@ -444,8 +444,9 @@ def named_by_backing_query(dataset: SlayerDataset, *, datasets: Mapping[str, Sla
         return dataset
     declared = dataset.declared_fields
     taken = {f.name for f in declared}
-    columns = [DatasetField(name=n, datatype=None) for n in outputs if n not in taken]
-    return dataset.model_copy(update={"fields": [*columns, *declared], "source_queries": None})
+    stored = {f.name: f for f in dataset.output_columns}
+    named = [stored.get(n, DatasetField(name=n, datatype=None)) for n in outputs if n not in taken]
+    return dataset.model_copy(update={"fields": [*named, *declared]})
 
 
 def _read_source(stage: SiblingStage, *, datasets: Mapping[str, SlayerDataset]) -> str:

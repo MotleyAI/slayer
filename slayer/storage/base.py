@@ -1710,7 +1710,8 @@ class StorageBackend(ABC):
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
         check_enforced_not_null(dataset)
-        check_range_keys(dataset)
+        if not dataset.source_queries:
+            check_range_keys(dataset)
         refuse_stray_as_of(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
@@ -1741,7 +1742,8 @@ class StorageBackend(ABC):
         await _check_live_source_measures(dataset, datasource=datasource)
         self._validate_relationship_edges(dataset, peers=peers)
         _check_range_keys_by_backing_query(dataset, peers=peers)
-        check_relationship_conditions(dataset, peers=_conditioned_targets_by_backing_query(dataset, peers=peers),
+        check_relationship_conditions(named_by_backing_query(dataset, datasets=peers),
+                                      peers=_conditioned_targets_by_backing_query(dataset, peers=peers),
                                       ds_type=datasource.type if datasource is not None else None)
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
@@ -4617,9 +4619,9 @@ def _check_decomposed_indexes(decomposed: Decomposition) -> None:
 
 
 def _check_range_keys_by_backing_query(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
-    """Refuse a range key of a query-backed ``dataset`` holding no output column naming neither a column its backing
-    query defines nor a field it declares."""
-    if dataset.awaits_fields and dataset.range_keys:
+    """Refuse a range key of a query-backed ``dataset`` naming neither a column its backing query defines nor a field
+    it declares."""
+    if dataset.source_queries and dataset.range_keys:
         check_range_keys(named_by_backing_query(dataset, datasets=peers))
 
 

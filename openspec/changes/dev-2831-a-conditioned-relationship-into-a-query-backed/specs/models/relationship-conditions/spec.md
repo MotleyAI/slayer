@@ -56,8 +56,8 @@ declares for itself SHALL read a query-backed target the same way.
 
 ### Requirement: A condition into a query-backed target is checked when its dataset is saved
 
-Saving a dataset SHALL check the target-side names of a condition whose target is a stored query-backed dataset
-against the columns that dataset's backing query defines and the fields it declares, whether or not the stored
+Saving a dataset SHALL check the target-side names of a condition whose target is a stored query-backed dataset,
+and the own-side names of a condition a query-backed dataset declares, against the columns that dataset's backing query defines and the fields it declares, whether or not the stored
 dataset lists its output columns. A condition reading a name that is none of them SHALL be refused with the typed
 error naming the relationship and the field. A check that needs a field's type SHALL run where the type is known;
 query time SHALL keep every check as a fail-closed backstop. The save SHALL NOT run the backing query.
@@ -67,6 +67,13 @@ query time SHALL keep every check as a fail-closed backstop. The save SHALL NOT 
 - **WHEN** `acc_qb` is stored with no fields and `orders` is saved declaring `active_account` to it with condition
   `active_account.is_active = true`
 - **THEN** the save succeeds, and queries reading across the relationship return the table-backed rows
+
+#### Scenario: A query-backed dataset's condition reading its own columns
+
+- **WHEN** `acc_qb` is saved straight into storage with no fields, declaring `acct` to `accounts` on `id = id` with
+  condition `acc_qb.is_active = true`
+- **THEN** the save succeeds, and a query reading `acc_qb.acct.id` returns the rows it returns when `acc_qb` is saved
+  through the engine
 
 #### Scenario: An unknown field of a query-backed target
 
