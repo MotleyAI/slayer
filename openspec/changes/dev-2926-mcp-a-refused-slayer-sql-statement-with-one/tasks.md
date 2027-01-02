@@ -6,25 +6,25 @@
 
 ## 2. Tests (failing first)
 
-- [ ] 2.1 `lang/readings`: one test per scenario on `tests/_list_fix_fixtures.py` (DuckDB), built as
+- [x] 2.1 `lang/readings`: one test per scenario on `tests/_list_fix_fixtures.py` (DuckDB), built as
       `list_engine(datasets=named_edge_datasets("buyer"), statements=())`; verified by the tests failing for the
       missing behaviour only
-- [ ] 2.2 The property test: for each of the four refusals, the statement with the reading made by hand no longer
+- [x] 2.2 The property test: for each of the four refusals, the statement with the reading made by hand no longer
       raises it; verified failing because no refusal carries a reading yet
-- [ ] 2.3 First-refusal tests: a later failure in positional binding, in the lowering, in a nested query and in the
+- [x] 2.3 First-refusal tests: a later failure in positional binding, in the lowering, in a nested query and in the
       engine's checks, each comparing the error text with the strict run's, the database sealed
-- [ ] 2.4 `lang/entry-point`: `forgiving` off by default on `execute_slayer_sql` and its synchronous twin
-- [ ] 2.5 `mcp/query-tool`: the flavour × mode × format matrix; warning order beside the truncation warning; `ossie`;
+- [x] 2.4 `lang/entry-point`: `forgiving` off by default on `execute_slayer_sql` and its synchronous twin
+- [x] 2.5 `mcp/query-tool`: the flavour × mode × format matrix; warning order beside the truncation warning; `ossie`;
       a memory save and a dataset save refused in each flavour, nothing stored; a spy on `execute_slayer_sql`,
       `describe_slayer_sql` and `describe_slayer_sql_parameters` shows `forgiving` passed by the MCP `query` tool and
       the Postgres wire only
-- [ ] 2.6 The strict doors refuse with the fix: REST, the CLI, the Python client local and remote, Flight SQL (its
+- [x] 2.6 The strict doors refuse with the fix: REST, the CLI, the Python client local and remote, Flight SQL (its
       run and its schema)
-- [ ] 2.7 `read_as` round-trips through the warning union (REST response read back by the remote client) and is
+- [x] 2.7 `read_as` round-trips through the warning union (REST response read back by the remote client) and is
       emitted as a Python warning
-- [ ] 2.8 `lang/statements`: the `UNNEST` call's refusal beside a join and over a path names its argument as written;
+- [x] 2.8 `lang/statements`: the `UNNEST` call's refusal beside a join and over a path names its argument as written;
       verified failing on `UNNEST(_rows._r1)` and on `DistinctDimensionValuesError`
-- [ ] 2.9 `facade/statements`: the Postgres wire, simple and extended protocol: rows, one NOTICE `01P01` per reading,
+- [x] 2.9 `facade/statements`: the Postgres wire, simple and extended protocol: rows, one NOTICE `01P01` per reading,
       none on `Describe`, a prepared statement executed twice, a still-refused statement's SQLSTATE, `ossie`
 
 ## 3. Core
