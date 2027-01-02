@@ -66,6 +66,8 @@ from slayer.sql.minted_columns import record_minted
 from slayer.core.models import (
     DatasetField, FieldRole, JoinedColumns, SlayerDataset, aggregation_definition, declared_columns, denoted_column,
 )
+from slayer.core.field_expression import Expression as FieldExpression
+from slayer.core.field_expression import ExpressionObject
 from slayer.core.names import is_regular_name, match_name, qualified_reference, quoted_name
 from slayer.core.syntax import (
     SUBQUERY_NODES,
@@ -834,7 +836,7 @@ def key_tree(key: ValueKey) -> NameNode:  # NOSONAR(S3776) — explicit dispatch
     if isinstance(key, FillMemberKey):
         return NameExpression(parts=("fill", key_tree(key.member), key_tree(key.values)))
     if isinstance(key, AsOfKey):
-        return NameExpression(parts=(AS_OF,))
+        return NameExpression(parts=(AS_OF,) if key.index == 1 else (AS_OF, str(key.index)))
     raise TypeError(f"The namer has no rule for key kind {type(key).__name__}")
 
 
@@ -1268,6 +1270,14 @@ def column_spelling(name: str, *, dialect: SqlDialect | None) -> str:
     if is_regular_name(name) and name.lower() not in SLAYER_RESERVED_KEYWORDS:
         return name
     return quoted_name(denoted_column(name, dialect=dialect))
+
+
+def is_own_column(expression: FieldExpression | None, *, name: str, dialect: SqlDialect | None) -> bool:
+    """Whether ``expression`` is field ``name``'s own column on ``dialect``: the name as written or its Ossie
+    spelling, as a string or as portable ``sql`` with no dialect entry."""
+    if isinstance(expression, ExpressionObject):
+        expression = None if expression.nonportable_dialects else expression.sql
+    return expression is not None and expression in (name, column_spelling(name, dialect=dialect))
 
 
 def render_table_name(*, parts: Sequence[str], dialect: SqlDialect) -> str:

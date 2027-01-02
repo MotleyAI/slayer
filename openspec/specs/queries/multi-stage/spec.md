@@ -285,8 +285,10 @@ model wherever it is consumed. They are derived on every read and never stored.
 An inherited edge's arity SHALL be judged per direction. The target side SHALL keep the
 source edge's arity in that direction (its declared cardinality, or structural proof on the
 target). The stage side SHALL be "one" exactly when the stage is provably unique on the
-inherited key columns — a single-column grain equal to the key, or a composite grain the
-key columns fully cover — and "many" otherwise, including for a raw-row stage. When the
+inherited key columns — they cover one of the stage's keys: a single-column grain equal to
+the key, a composite grain the key columns fully cover, or a key a raw-row stage derives
+(`models/join-cardinality` › Stage outputs carry their provable uniqueness) — and "many"
+otherwise. When the
 source edge declares a cardinality, the inherited edge SHALL declare the composition of
 the two sides; otherwise it SHALL declare none and structural proofs decide.
 
@@ -299,8 +301,16 @@ the two sides; otherwise it SHALL declare none and structural proofs decide.
 - **THEN** the stage side is many: a metric of the stage read from `customers` follows the to-many rules
 
 #### Scenario: A raw-row stage keeps the stage side many
-- **WHEN** a raw-row stage (`distinct_dimension_values: false`) projects `customer_id`
+- **WHEN** a raw-row stage (`distinct_dimension_values: false`) over `orders` projects `customer_id`, no key of `orders`
 - **THEN** the inherited edge's stage side is many
+
+#### Scenario: A raw-row stage showing a key makes the edge one-to-one
+- **WHEN** `profiles` has primary key `[customer_id]` and a many-to-one edge to `customers` on it, and a raw-row stage over `profiles` projects `customer_id` and `bio`
+- **THEN** the inherited edge is one-to-one: a `customers`-rooted query reading the stage's `bio` through it gets each customer's value with no broadcast warning
+
+#### Scenario: Any key of the stage is read
+- **WHEN** a raw-row stage over `people` (primary key `[id]`, unique key `[email]` declared `not_null`) projects both, and `people` has an edge to `accounts` on `email`
+- **THEN** the inherited edge's stage side is one
 
 ### Requirement: Declared edges win over inherited ones
 A declared edge — a saved query-backed model's own relationship, or a relationship a
@@ -335,7 +345,9 @@ an inherited edge:
 A stage read by a later stage SHALL bind as the dataset its schema defines — its output
 columns, its grain, its inherited edges and, for a saved query-backed model, its declared
 relationships — through the same scope as any stored dataset. The grain SHALL be a key of
-that dataset: a single-column grain is a key, a composite grain a key set. Every reading of
+that dataset: a single-column grain is a key, a composite grain a key set. A raw-row stage's
+derived keys (`models/join-cardinality` › Stage outputs carry their provable uniqueness)
+SHALL be keys of that dataset too. Every reading of
 a stage — binding, Ossie steps, to-one proofs and population inference, a stored
 query-backed model's final stage included — SHALL see the same keys and the same inherited
 edges, so the same edge has the same steps however it is declared. Reading a stage that
@@ -361,6 +373,10 @@ stage's flat schema.
 #### Scenario: An extension edge without cardinality on a stage's grain steps both ways
 - **WHEN** a query's extension declares a relationship with no cardinality from stage `s`, grouped by `customer_id` only, to `customers` on `customer_id` → `id`
 - **THEN** the relationship steps from `s` to `customers` and from `customers` to `s`, since its keys are a key of each side
+
+#### Scenario: A raw-row stage's derived key is read by every reader
+- **WHEN** a raw-row stage shows `customers.id` and `customers.tier`
+- **THEN** the dataset it is read as — by binding and by population inference alike, and as a stored query-backed model's final stage — has `id` as a unique key and no primary key
 
 #### Scenario: A grain with a time dimension is a key set
 - **WHEN** a stage groups `orders` by `customer_id` and the month of `created_at`

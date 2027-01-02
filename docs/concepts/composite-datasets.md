@@ -159,7 +159,7 @@ An `inner` member keeps only the base rows it matches, so `count(order_desk.*)` 
 member, the default, keeps every base row. Neither ever repeats a base row.
 
 The base can be any dataset: a table, a dataset that groups, where each group is one row and the NULL group counts too,
-or another composite.
+a dataset whose query does not group but keeps a key, or another composite. The base needs a key no two of its rows share.
 
 ### By joined relation
 

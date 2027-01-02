@@ -98,7 +98,7 @@ async def stages_of(engine: SlayerQueryEngine, text: str) -> Stages:
     columns: dict[str, list[str]] = {}
     for at, query in enumerate(queries[:-1]):
         columns[query["name"]] = (columns[query["inputs"][0]] if "operation" in query
-                                  else catalog.stage_columns(query, stages=queries[:at]))
+                                  else await catalog.stage_columns(query, stages=queries[:at]))
     return Stages(queries=queries, columns=columns, places=dict(conversion.places))
 
 

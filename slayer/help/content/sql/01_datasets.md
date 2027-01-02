@@ -85,8 +85,11 @@ A relationship may add a `condition` the joined rows also meet:
 (`{key, start, end}`: per key, ranges never overlap) such a test joins one version per row when the key pairs cover
 its `key`. An end is exclusive
 unless `end_inclusive: true`, a NULL end is open, and `contiguous: true` declares no gaps between a key's ranges;
-`validate_datasets` checks the data against both. Inside a condition,
-`as_of()` is the date the previous versioned hop on the path tested.
+`validate_datasets` checks the data against both. `start` and `end` may each be a list of fields compared in
+order, such as `start: [date, seq], end: [next_date, next_seq]`; the test is then written out as
+`(day > cur.date or (day = cur.date and seq >= cur.seq))`, with `<` for the end, and may test only the first fields.
+Inside a condition, `as_of()` is the value the previous versioned hop on the path tested. `as_of(n)` is the n-th
+value when that hop tested several; the index counts from 1, so `as_of(2)` reads `seq` after a hop on `(day, seq)`.
 
 ## Dataset filters
 

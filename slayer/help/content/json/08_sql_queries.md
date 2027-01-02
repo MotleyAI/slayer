@@ -80,7 +80,7 @@ each, or a relationship's rows (`UNNEST(c.orders) AS o`), with `CROSS JOIN`, `JO
 
 `WITH (k = v, …)` after `ORDER BY` and `LIMIT` sets a query setting: `time_zone`, `main_time_dimension`,
 `whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `variables` (`variables = (floor = 50)`),
-`ontology` and `native_names`. After a select item's alias it sets item metadata: `label`, and on a
+and `ontology`. After a select item's alias it sets item metadata: `label`, and on a
 `date_trunc(…)` item `date_range`. Values are `'text'`, numbers, `TRUE`, `FALSE`, `NULL`, lists `[…]` and maps
 `(k = v, …)`. `LIMIT` and `OFFSET` are clauses, never settings.
 

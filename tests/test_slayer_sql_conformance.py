@@ -15,7 +15,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric, relat
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
+    CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
     assert_rows, converted, error, refused, result_rows, run, scott_engine, scott_fixtures, seal_database,
 )
 
@@ -416,7 +416,7 @@ async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Pa
     async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[ORDERS_MODEL]) as engine:
         assert_rows(await run(engine, "SELECT total_twice AS t FROM a1_model.orders"), [(20,)], backend=backend)
         assert_rows(await run(engine, "SELECT TOTAL_TWICE AS t FROM a1_model.orders"), [(20,)], backend=backend)
-        await refused(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders', COLUMN_ERROR)
+        assert_rows(await run(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders'), [(20,)], backend=backend)
         refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
                                 conformance=OSSIE)
         assert "total_twice" in refusal.construct
@@ -455,6 +455,19 @@ async def test_a_partition_by_aggregate_as_a_grouping_key(scott: SlayerQueryEngi
               "metrics": [{"metric": "AGG(emp.emp_count)", "alias": "n"}], "order": [{"field": "band"}]}
     assert_rows(await run(scott, text), [("high", 11), ("low", 3)], backend=backend)
     assert_rows(await run(scott, text), result_rows(await scott.execute(native)), backend=backend)
+
+
+async def test_an_aggregate_of_a_per_partition_aggregate_as_a_grouping_key(exec_engine: SlayerQueryEngine) -> None:
+    last = "last(sum(orders.amount, partition_by=[orders.region, orders.ordered_at]))"
+    text = (f"SELECT orders.region, {last} AS d, date_trunc('month', orders.ordered_at), "
+            "AGG(sum(orders.amount)) AS v FROM orders GROUP BY 1, 2, 3")
+    native = {"population": "orders", "dimensions": ["orders.region", {"field": last, "alias": "d"}],
+              "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
+              "metrics": [{"metric": "sum(orders.amount)", "alias": "v"}]}
+    assert (await converted(exec_engine, text))[-1]["dimensions"][1] == {"field": last, "alias": "d"}
+    want = result_rows(await exec_engine.execute(native))
+    assert want
+    assert sorted(result_rows(await run(exec_engine, text)), key=repr) == sorted(want, key=repr)
 
 
 @MODULE_LOOP

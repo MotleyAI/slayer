@@ -18,9 +18,16 @@ from slayer.engine.query_engine import SlayerQueryEngine
 
 from tests._dev1737_fixtures import seed_backend
 from tests._dev2015_fixtures import bucket_key
-from tests._dev2212_fixtures import rows, table
+from tests._dev2212_fixtures import kinds, rows, table
 from tests._dev2277_fixtures import execute_recording, future_warnings
-from tests._dev2618_fixtures import BACKENDS, path_notices, scheduled_notices, tpch_engine
+from tests._dev2618_fixtures import (
+    BACKENDS,
+    path_notices,
+    plans_query,
+    scheduled_notices,
+    subscription_engine,
+    tpch_engine,
+)
 from tests._engine_helpers import seeded_exec_engine
 from tests.test_dev2212_home_routing import DATASETS as REGIONS_DATASETS, TABLES as REGIONS_TABLES
 
@@ -138,6 +145,43 @@ async def test_a_time_dimension_still_reaches_the_spine_over_the_homes_nearest_a
         resp = await eng.execute(query)
     # Each brand counts under its part's own `introduced` year, never under an order's year.
     assert {bucket_key(r["time_spine.timestamp"], width=4): r["n"] for r in resp.data} == {"1996": 3, "1997": 1}
+
+
+# --------------------------------------------------------------------------- #
+# A shared prefix that fans backwards
+# --------------------------------------------------------------------------- #
+PLANS_PATHS = ["statuses.subscriptions.plans", "subscriptions.plans", "plans"]
+#: Rows by product with and without c2, whose core plan and charge no status row reaches.
+BY_PRODUCT = {False: rows(("addon", -40, 40), ("core", -60, 60)), True: rows(("addon", -40, 40), ("core", -67, 67))}
+
+
+def _by_product(plans: str, **extra: Any) -> dict[str, Any]:
+    return plans_query(plans, dimensions=[{"field": f"{plans}.product", "alias": "d"}], **extra)
+
+
+@pytest.mark.parametrize("unreached", [False, True], ids=["every plan reached", "a plan no status reaches"])
+@pytest.mark.parametrize("plans", PLANS_PATHS)
+async def test_a_shared_prefix_that_fans_backwards_cancels(backend: str, plans: str, unreached: bool) -> None:
+    async with subscription_engine(backend, unreached=unreached) as eng:
+        resp = await eng.execute(_by_product(plans))
+    assert table(resp, "d", "cancelled", "value") == BY_PRODUCT[unreached]
+    assert kinds(resp, "associated") == []
+
+
+@pytest.mark.parametrize("unreached", [False, True], ids=["every plan reached", "a plan no status reaches"])
+async def test_a_fanning_shared_prefix_executes_under_the_error_mode(backend: str, unreached: bool) -> None:
+    async with subscription_engine(backend, unreached=unreached) as eng:
+        resp = await eng.execute(_by_product(PLANS_PATHS[0], to_many_handling="error"))
+    assert table(resp, "d", "cancelled", "value") == BY_PRODUCT[unreached]
+
+
+@pytest.mark.parametrize("plans", PLANS_PATHS[:2])
+async def test_a_filter_through_the_cancelled_prefix_equals_the_grouped_cell(backend: str, plans: str) -> None:
+    async with subscription_engine(backend) as eng:
+        grouped = await eng.execute(_by_product(plans))
+        filtered = await eng.execute(plans_query(plans, filters=[f"{plans}.product = 'core'"]))
+    assert ("core", -67.0, 67.0) in table(grouped, "d", "cancelled", "value")
+    assert table(filtered, "cancelled", "value") == rows((-67, 67))
 
 
 # --------------------------------------------------------------------------- #

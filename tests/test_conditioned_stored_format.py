@@ -13,6 +13,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.enums import RelationshipCardinality
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from tests._conditioned_fixtures import DS, TIER_AT_SALE, orders_dataset, rel, tier_at_sale, tier_history_dataset
+from tests._point_fixtures import POINT_KEY, levels_dataset
 from tests._stored_format_fixtures import (
     STORAGES,
     dataset_documents,
@@ -118,6 +119,62 @@ async def test_a_conditioned_relationship_across_models_is_held_by_its_document(
     loaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
     assert loaded is not None
     assert [getattr(r, "condition", None) for r in loaded.relationships] == [TIER_AT_SALE]
+
+
+# --------------------------------------------------------------------------- #
+# A list bound is stored as written, in a version-7 payload
+# --------------------------------------------------------------------------- #
+async def test_a_list_bound_round_trips_in_a_version_7_payload(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path, data_source=DS)
+    levels = levels_dataset(relationships=[])
+    await storage.save_dataset(levels)
+    payload = slayer_entry(stored_dataset(kind, tmp_path, "levels", data_source=DS))
+    assert payload is not None
+    assert payload["version"] == 7
+    [key] = payload["range_keys"]
+    assert {k: key[k] for k in ("key", "start", "end")} == POINT_KEY
+    assert_ossie_valid(kind, tmp_path)
+    loaded = await reopen(kind, tmp_path).get_dataset("levels", data_source=DS)
+    assert loaded is not None
+    assert loaded.model_dump()["range_keys"] == levels.model_dump()["range_keys"]
+    assert [f.model_dump() for f in loaded.fields] == [f.model_dump() for f in levels.fields]
+
+
+async def test_a_range_key_of_single_fields_keeps_its_version_5_text(tmp_path: Path, kind: str) -> None:
+    storage = await store_with_datasource(kind, tmp_path, data_source=DS)
+    await storage.save_dataset(tier_history())
+    before = texts(kind, tmp_path, data_source=DS)
+    fresh = reopen(kind, tmp_path)
+    loaded = await fresh.get_dataset("tier_history", data_source=DS)
+    assert loaded is not None
+    await fresh.save_dataset(loaded)
+    assert texts(kind, tmp_path, data_source=DS) == before
+    payload = slayer_entry(stored_dataset(kind, tmp_path, "tier_history", data_source=DS))
+    assert payload is not None
+    [key] = payload["range_keys"]
+    assert (payload["version"], key["start"], key["end"]) == (5, "valid_from", "valid_to")
+
+
+def test_a_version_5_payload_is_written_back_as_it_was_stored() -> None:
+    written = {"version": 5, "entity": "tier_history", "kind": "dataset", "range_keys": [RANGE_KEY]}
+    assert ext.decode(written).minimal() == written
+
+
+def test_a_version_7_payload_reads_its_list_bounds() -> None:
+    payload = ext.decode({"version": 7, "entity": "levels", "kind": "dataset", "range_keys": [POINT_KEY]})
+    assert isinstance(payload, ext.DatasetPayload)
+    assert payload.written_version == 7
+    [key] = getattr(payload, "range_keys")
+    assert (key.start, key.end) == (["date", "seq"], ["next_date", "next_seq"])
+
+
+@pytest.mark.parametrize(("entry", "version"), [(POINT_KEY, 7), (RANGE_KEY, 5),
+                                                ({**RANGE_KEY, "start": ["valid_from"]}, 7)],
+                         ids=["list bounds", "field names", "a list of one"])
+def test_the_least_version_reading_a_range_key(entry: dict[str, Any], version: int) -> None:
+    payload = ext.DatasetPayload.model_validate({"entity": "levels", "range_keys": [entry]})
+    assert payload.least_version() == version
+    assert payload.minimal()["version"] == version
 
 
 # --------------------------------------------------------------------------- #

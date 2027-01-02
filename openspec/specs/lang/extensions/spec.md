@@ -10,13 +10,22 @@ settings, item metadata, query-scoped extensions, NULL placement, root-less stat
 A query — the outermost statement or a CTE body — SHALL take one trailing `WITH (k = v, …)` after its `ORDER BY`,
 `LIMIT` and `OFFSET`, whose keys set the native query's fields of the same name: `name`, `main_time_dimension`,
 `whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables`,
-`population_inferred` and `ontology`, plus `native_names` (`lang/extensions` › native_names reads a SELECT as a native query). A key
+`population_inferred` and `ontology`. A key
 SHALL mean what the native field means. `name` SHALL be accepted only on the outermost statement; a CTE's name is its
-stage's name. `ontology` SHALL be accepted only on a query that also sets `native_names = TRUE`, whose `FROM` relation
-is then a concept or an earlier CTE (`ontologies/concept-queries`). An unknown key, a repeated key, `name` in a CTE,
-`ontology` without `native_names = TRUE`, or a value of the wrong type SHALL fail with a typed
+stage's name. `ontology` SHALL name the catalog the query reads: its `FROM` relation, when it has one, and the head
+of each of its names are then a concept of that ontology or an earlier CTE (`ontologies/concept-queries`); it SHALL
+change no rule by which the statement is read. An unknown key, a repeated key, `name` in a CTE, or a value of the
+wrong type SHALL fail with a typed
 error naming the key, before any database is read. `variables` given here SHALL be overridden by the `variables`
 argument of the run, as a native query's are.
+
+The key `native_names` is deprecated and SHALL be removed in 3.0. Until then it SHALL be accepted with a boolean
+value and SHALL change nothing: the statement SHALL be read, and SHALL return, exactly as without it. A query
+carrying it SHALL get one deprecation warning naming the key and 3.0, and naming, for each of these the query holds,
+the spelling to write: a placeholder inside a string literal (the placeholder unquoted, concatenated where the
+string holds more); a bare name that a column of
+`FROM` and a select alias or model-scoped metric both have (the column is read). The warning SHALL be written in
+the statement's terms.
 
 #### Scenario: Settings convert to their fields
 - **WHEN** `SELECT AGG(emp.emp_count) AS n FROM scott_model.emp WITH (name = 'headcount', time_zone = 'UTC', whole_periods_only = TRUE, to_many_handling = 'error', variables = (d = 10))` is converted
@@ -31,8 +40,20 @@ argument of the run, as a native query's are.
 - **THEN** each fails with the typed error naming the key
 
 #### Scenario: The ontology setting
-- **WHEN** `SELECT Carrier.name, count(Flight.*) AS n FROM Carrier GROUP BY 1 WITH (ontology = 'Flights', native_names = TRUE)` is converted, and the same statement without `native_names` is converted
-- **THEN** the first gives a query whose `ontology` is `Flights` and whose population is `Carrier`, and the second fails with the typed error naming `ontology`
+- **WHEN** `SELECT Carrier.name, AGG(count(Flight.*)) AS n FROM Carrier GROUP BY 1 WITH (ontology = 'Flights')` and `SELECT Carrier.name, AGG(count(Flight.*)) AS n GROUP BY 1 WITH (ontology = 'Flights')` are converted and run
+- **THEN** each gives a query whose `ontology` is `Flights`, the first with the population `Carrier` and the second with none, and each returns the rows of that JSON query
+
+#### Scenario: A concept and a dataset in one statement
+- **WHEN** a CTE carrying `WITH (ontology = 'Flights')` selects `Route.id AS route` and `avg(Flight.departure_delay) AS d`, and the outer query, with no setting, selects `max(per_route.d)` from it
+- **THEN** it returns the largest per-route average, as the JSON stage list does
+
+#### Scenario: The deprecated key
+- **WHEN** `SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1` runs with and without `WITH (native_names = TRUE)`, and with `WITH (native_names = 'yes')`
+- **THEN** the first two return `(20, 10875.00)`, `(30, 9400.00)`, the run with the key adding one deprecation warning naming `native_names` and 3.0; the third fails with the typed error naming the key
+
+#### Scenario: The warning names what the key used to change
+- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = '{s}' WITH (variables = (s = 'paid'), native_names = TRUE)` runs
+- **THEN** its warning names `'{s}'` and the spelling `{s}`, and holds no query-object term; and `SELECT sum(customers.id * 1) AS s FROM orders WITH (native_names = TRUE)` fails with the path refusal, its fix naming `AGG(sum(customers.id * 1))`
 
 ### Requirement: Item metadata sets an entry's metadata
 A select item SHALL take `WITH (k = v, …)` after its expression and alias. A dimension SHALL take `label`; a time
@@ -122,22 +143,6 @@ mixed keys, or an empty `WITH ()`, SHALL fail with a typed error. No key SHALL b
 #### Scenario: An alias named with
 - **WHEN** `SELECT emp.deptno AS "with" WITH (label = 'x') FROM scott_model.emp` and `SELECT emp.deptno with FROM scott_model.emp` are read
 - **THEN** the first names its column `with` and labels it `x`; the second fails with a syntax error
-
-### Requirement: native_names reads a SELECT as a native query
-Under the setting `native_names = TRUE`, every expression of that query SHALL be read as a native query reads it in the
-position it converts to, with the `FROM` relation as the population: a name SHALL NOT resolve to a column by SQL scope,
-and a `GROUP BY` key SHALL name a select item. An aggregate whose argument holds an aggregate SHALL read with its native
-meaning, and a `{name}` inside a string literal SHALL bind as it does in native text. A CTE whose own query carries `native_names = TRUE` SHALL have the
-columns of its stage's native result, named as a later native stage reads them. An `AGG` of a measure carried through
-a CTE SHALL fail with a typed error under it.
-
-#### Scenario: A bare alias reads as the native query reads it
-- **WHEN** `SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1 WITH (native_names = TRUE)` runs
-- **THEN** it returns `(20, 10875.00)`, `(30, 9400.00)`, as the native query with that alias and filter does
-
-#### Scenario: A stage column by its native name
-- **WHEN** `WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1 WITH (native_names = TRUE)) SELECT max(s.sal_sum) AS m FROM s WITH (native_names = TRUE)` runs
-- **THEN** it returns `m = 10875.00`
 
 ### Requirement: Values are literals, lists and maps
 A value in a `WITH (…)` SHALL be a string literal in single quotes (`''` writing a quote), a number, `TRUE`, `FALSE`,

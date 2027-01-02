@@ -216,7 +216,7 @@ be accepted under `ossie` only where `lang/conformance` accepts the form it is r
 - **THEN** each `wk` is the Sunday on or before the hire dates it counts
 
 ### Requirement: Variable placeholders stand where literals do
-In a query of a statement that does not carry `native_names = TRUE`, a `{name}` placeholder outside a string literal
+In every query of a statement, a `{name}` placeholder outside a string literal
 SHALL bind its value as a literal of the value's JSON type, as a positional placeholder does: a string as a string
 literal whatever it holds, a numeric string included; a number or a boolean as itself; a list only as the whole
 right-hand side of `IN` or as a list-function argument. The value SHALL come from the variables the statement runs
@@ -228,9 +228,14 @@ placeholder's value in a statement SHALL say to write it unquoted, never to put 
 SHALL stay verbatim: a `{name}` inside it is text. When a string literal of such a query holds `{name}` and `name` is
 among the variables that query's placeholders bind from — given to the run or set by a `WITH (variables = …)` that
 reaches that query — the response SHALL carry one warning per such variable naming it and its unquoted spelling, and
-the statement's result SHALL be unchanged. A query
-carrying `native_names = TRUE` SHALL read its placeholders and string literals as a native query does
-(`lang/extensions`). Under `ossie` a `{name}` placeholder SHALL stay refused (`lang/conformance`).
+the statement's result SHALL be unchanged. No setting SHALL change how a placeholder or a string literal is read.
+Under `ossie` a `{name}` placeholder SHALL stay refused (`lang/conformance`).
+
+A concatenation of string literals and placeholders (`'%' || {q} || '%'`, `concat('x', {n})`) SHALL be one string
+literal: each placeholder SHALL contribute the text a native query's placeholder inside a string literal contributes
+for the same value (`queries/variables`), and a value a native query refuses there SHALL be refused. A placeholder
+SHALL stand where a function takes a date-unit literal, its value read as that unit. An `IN` list holding
+placeholders among its items SHALL stay one `IN` list.
 
 #### Scenario: A text variable
 - **WHEN** `SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = $1 AND job <> {j}` runs with the parameter `10` and `variables={"j": "CLERK"}`, through MCP, REST, the CLI and the Python client
@@ -267,6 +272,30 @@ carrying `native_names = TRUE` SHALL read its placeholders and string literals a
 #### Scenario: A saved query-backed dataset's own placeholder
 - **WHEN** a query-backed dataset `clerks` saved over `emp` filters its stored query on `emp.job = '{j}'`, and `SELECT COUNT(*) AS n FROM clerks` runs with `variables={"j": "CLERK"}`
 - **THEN** it returns the count the native query `{"population": "clerks", "metrics": ["count(clerks.*)"]}` returns with the same variables
+
+#### Scenario: A concatenation is one literal
+- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status LIKE '%' || {q} || '%'` runs with `variables={"q": "ai"}`, and the native query with the filter `orders.status like '%{q}%'` runs with the same variables
+- **THEN** both return the same count and generate the same SQL, the pattern one literal `'%ai%'`
+
+#### Scenario: Each kind of value in a concatenation
+- **WHEN** `SELECT DISTINCT 'x' || {n} AS d FROM orders` runs with `n` in turn `10`, `10.0`, `true`, a text holding a quote, a text holding `%` and `_`, and a list
+- **THEN** each returns the value, or the refusal, of the native query whose dimension is `'x{n}'` with the same variable: `x10` and `x10.0` for the first two, for `true` whatever that query returns, the text as one literal for the next two, and the native refusal for the list
+
+#### Scenario: A hostile value in a concatenation
+- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = 'p' || {s}` runs with `variables={"s": "aid' OR '1'='1"}`
+- **THEN** it returns `0`
+
+#### Scenario: A placeholder as a date unit
+- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE date_diff({u}, created_at, created_at) > -1` runs with `variables={"u": "day"}`, and again with `variables={"u": "fortnights"}`
+- **THEN** the first returns what the same statement with `'day'` returns, and the second fails with the unit refusal the literal gets
+
+#### Scenario: An IN list holding placeholders
+- **WHEN** `SELECT DISTINCT status FROM orders WHERE id IN (1, {b}, {c})` runs with `variables={"b": 2, "c": 5}`
+- **THEN** it generates the SQL of the native query with the filter `orders.id IN (1, {b}, {c})`: one `IN (1, 2, 5)`
+
+#### Scenario: The deprecated setting changes no reading
+- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = '{s}' WITH (variables = (s = 'paid'), native_names = TRUE)` runs
+- **THEN** `'{s}'` is the text `{s}`, as without the setting, and the response carries the deprecation warning naming `{s}` unquoted as the spelling to write
 
 ### Requirement: A keyword where a relation name stands suggests the fix
 Where a relation name stands (after `FROM`, `JOIN` or `DESCRIBE`) and a keyword is written in its place, the statement
@@ -380,33 +409,3 @@ SHALL be unchanged.
 #### Scenario: A native query
 - **WHEN** a native query filters by `{t}` with no variables
 - **THEN** its error is exactly today's
-
-### Requirement: A select alias in a window partition names the expression to repeat
-A bare name in a window's `PARTITION BY` or `PARTITION BY EXCLUDING` that names no column and names a select alias of
-the same select list, defined before or after the window, SHALL fail with the typed column error saying a select alias
-is not read there, its fix naming the aliased expression as written to write in its place. A name that is a column
-SHALL be read as the column, and a name that is neither SHALL fail as before.
-
-#### Scenario: An excluded key
-- **WHEN** `SELECT tier AS size, SUM(COUNT(*)) OVER (PARTITION BY EXCLUDING size) AS t FROM customers GROUP BY 1` runs
-- **THEN** it fails with the typed column error naming `size`, saying it is a select alias, its fix naming `tier`
-
-#### Scenario: A plain partition key
-- **WHEN** `SELECT tier AS size, SUM(COUNT(*)) OVER (PARTITION BY size) AS t FROM customers GROUP BY 1` runs
-- **THEN** it fails the same way, its fix naming `tier`
-
-#### Scenario: An alias defined after the window
-- **WHEN** `SELECT SUM(COUNT(*)) OVER (PARTITION BY size) AS t, tier AS size FROM customers GROUP BY 2` runs
-- **THEN** it fails the same way, its fix naming `tier`
-
-#### Scenario: A quoted alias
-- **WHEN** the partition key is `"Size"` and the select list holds `tier AS "Size"`
-- **THEN** it fails the same way, its fix naming `tier`
-
-#### Scenario: The expression repeated
-- **WHEN** `SELECT tier AS size, SUM(COUNT(*)) OVER (PARTITION BY EXCLUDING tier) AS t FROM customers GROUP BY 1` runs
-- **THEN** it returns rows, as before this change
-
-#### Scenario: A name that is no alias
-- **WHEN** the partition key is `sizee`, which names no column and no alias
-- **THEN** it fails with the typed column error, as before this change

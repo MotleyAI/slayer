@@ -158,8 +158,9 @@ class RelationSnapshot:
     async def extended(self, *, dataset: CatalogDataset, extension: dict[str, Any]) -> CatalogDataset:
         return await self.base.extended(dataset=dataset, extension=extension)
 
-    def stage_columns(self, query: dict[str, Any], *, stages: list[dict[str, Any]]) -> list[str]:
-        return self.base.stage_columns(query, stages=stages)
+    async def stage_columns(self, query: dict[str, Any], *, stages: list[dict[str, Any]],
+                            data_source: str | None = None) -> list[str]:
+        return await self.base.stage_columns(query, stages=stages, data_source=data_source)
 
     async def bare_data_source(self, name: str) -> str | None:
         return await self.base.bare_data_source(name)
@@ -176,6 +177,13 @@ class RelationSnapshot:
 
     async def granularities(self, data_source: str) -> list[str]:
         return await self.base.granularities(data_source)
+
+    async def aggregations(self, data_source: str | None) -> list[str]:
+        return await self.base.aggregations(data_source)
+
+    async def aggregate_valued(self, expressions: Sequence[str], *, query: dict[str, Any],
+                               stages: Sequence[dict[str, Any]], data_source: str | None) -> list[bool]:
+        return await self.base.aggregate_valued(expressions, query=query, stages=stages, data_source=data_source)
 
 
 class Reading(BaseModel):

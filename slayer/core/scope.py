@@ -32,6 +32,7 @@ from slayer.core.models import (
 )
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
+from slayer.core.stage_keys import KeyBasis, StageKey
 
 _T = TypeVar("_T")
 
@@ -188,6 +189,13 @@ class StageSchema(BaseModel):
     repeated: Dict[str, RepeatedRows] = Field(default_factory=dict)
     #: A raw-row stage's population's custom aggregations (a joined one's aliases'), read over its rows.
     aggregations: Tuple[Aggregation, ...] = ()
+    #: What a raw-row stage's derived keys rest on; ``None`` for a grouped or set stage.
+    key_basis: Optional[KeyBasis] = None
+
+    @property
+    def keys(self) -> Tuple[StageKey, ...]:
+        """A raw-row stage's derived keys."""
+        return self.key_basis.keys if self.key_basis is not None else ()
 
     @property
     def display_name(self) -> str:
@@ -200,7 +208,7 @@ class StageSchema(BaseModel):
     @model_validator(mode="after")
     def _grain_names_fields(self) -> "StageSchema":
         names = {c.name for c in self.fields}
-        missing = [g for g in self.grain or [] if g not in names]
+        missing = [g for g in [*(self.grain or []), *(f for k in self.keys for f in k.fields)] if g not in names]
         if missing:
             raise ValueError(
                 f"Stage {self.display_name!r} grain names unknown fields {missing}."
