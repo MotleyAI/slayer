@@ -62,6 +62,6 @@
 - [x] 6.1 `docs/concepts/queries.md`: `read_as` where the warning kinds are listed, in one sentence;
       `docs/interfaces/slayer-sql.md` and `docs/interfaces/pg-facade.md`: which doors read a refused statement, in one
       sentence each
-- [ ] 6.2 Local test scope (`la-affected-tests --base main`), `poetry run ruff check slayer/ tests/`,
+- [x] 6.2 Local test scope (`la-affected-tests --base main`), `poetry run ruff check slayer/ tests/`,
       `poetry run basedpyright` (no new errors), `poetry run la-arch-check`, `openspec validate
       dev-2926-mcp-a-refused-slayer-sql-statement-with-one --strict`: all green
