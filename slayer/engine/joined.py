@@ -79,12 +79,13 @@ class _Builder:
     """Walks a joined relation, numbering its aliases' rows and binding its conditions."""
 
     def __init__(self, *, relation: JoinedRelation, name: str, lookup: OperandLookup, sibling: Callable[[str], bool],
-                 bundle: ResolvedSourceBundle, data_source: str) -> None:
+                 bundle: ResolvedSourceBundle, universe: Mapping[str, SlayerDataset], data_source: str) -> None:
         self.relation = relation
         self.name = name
         self.lookup = lookup
         self.sibling = sibling
         self.bundle = bundle
+        self.universe = universe
         self.data_source = data_source
         self.operands: Dict[str, SlayerDataset] = {}
         self.columns: Dict[str, JoinedColumns] = {}
@@ -114,7 +115,7 @@ class _Builder:
         head, quoted = step.unnest_path()[0]
         parent_alias = match_name(name=head, declared=list(self.operands), quoted=quoted)
         assert parent_alias is not None, step.unnest  # an alias to its left, checked at construction
-        edges = unnest_hops(step, parent=self.operands[parent_alias], datasets_by_name=self.bundle.datasets_by_name)
+        edges = unnest_hops(step, parent=self.operands[parent_alias], datasets_by_name=self.universe)
         if len(edges) == 1:
             return self.hop(step, edge=edges[0], parent_alias=parent_alias)
         aliases: List[str] = []
@@ -553,18 +554,21 @@ def _joints(sets: Sequence[FrozenSet[str]], *, aliases: Sequence[str], operands:
 def joined_population(
     *, relation: JoinedRelation, name: str, alias_names: Callable[[str], str], lookup: OperandLookup,
     sibling: Callable[[str], bool], bundle: ResolvedSourceBundle, data_source: str,
+    universe: Optional[Mapping[str, SlayerDataset]] = None,
     variables: Optional[Mapping[str, object]] = None, joints: Sequence[FrozenSet[str]] = (),
 ) -> JoinedPopulation:
     """``relation`` as the dataset ``name`` and its aliases' rows (each named by ``alias_names``), and the joint rows
     of each alias set of ``joints``, with their stages; ``lookup`` finds an operand, ``sibling`` tells a sibling stage
-    from a stored dataset; ``variables`` fill a condition's whole-``IN`` placeholder binding left."""
-    builder = _Builder(relation=relation, name=name, lookup=lookup, sibling=sibling, bundle=bundle,
+    from a stored dataset; ``unnest`` hops and alias edges read ``universe`` (default ``bundle``'s datasets);
+    ``variables`` fill a condition's whole-``IN`` placeholder binding left."""
+    universe = bundle.datasets_by_name if universe is None else universe
+    builder = _Builder(relation=relation, name=name, lookup=lookup, sibling=sibling, bundle=bundle, universe=universe,
                        data_source=data_source)
     trees = _collect(builder, relation)
     operands = builder.operands
     aliases = list(operands)
     alias_datasets = {a: _alias_dataset(a, name=alias_names(a), operand=operands[a], data_source=data_source,
-                                        edges=alias_edges(operand=operands[a], datasets_by_name=bundle.datasets_by_name,
+                                        edges=alias_edges(operand=operands[a], datasets_by_name=universe,
                                                           fields=[f.name for f in _readable(operands[a])]))
                       for a in aliases}
     joint = _joints(joints, aliases=aliases, operands=operands, columns=builder.columns, alias_datasets=alias_datasets,
