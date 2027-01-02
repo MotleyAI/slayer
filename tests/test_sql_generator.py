@@ -3844,7 +3844,7 @@ class TestDev1709WidenedIsolationShapes:
         # The crossing kwarg lives in the weighted producer's own CTE.
         wa_body = _extract_cte_body(sql, r"_cm_orders__amount_weighted_avg\w*")
         assert "customers__regions.weight" in wa_body, sql
-        assert "LEFT JOIN regions AS customers__regions" in wa_body, sql
+        assert "FROM regions AS customers__regions" in wa_body, sql
 
     # Local first/last desugar to the unified _cm_ producer and isolate universally; the crossing default-time first/last (formerly strict-xfail) now isolates.
     async def test_implicit_crossing_default_time_isolates_xfail(self) -> None:
